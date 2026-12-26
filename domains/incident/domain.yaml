@@ -1,0 +1,10 @@
+name: incident
+roles:
+  Entity: [server]
+  Event: [operation, error]
+relations:
+  CONNECTS_FROM: [Event, Entity]
+axes: {サーバー: server, 障害: error}
+ambiguous: []
+guidance: サーバーとその状態・接続事象を分ける。時間的な重なりから障害原因を断定しない。
+example: アプリサーバーの高負荷は状態からサーバーへのSTATE_OFで表す。

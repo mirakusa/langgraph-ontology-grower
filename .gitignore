@@ -1,0 +1,14 @@
+.venv/
+.uv-cache/
+.runtime/
+.env
+.env.*
+!.env.example
+*.sqlite*
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+data/local/
+runs/
+.DS_Store

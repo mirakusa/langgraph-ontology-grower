@@ -1,0 +1,309 @@
+"""原文照合と差分の組み立て。無効な部分は識別可能な単位で隔離する。"""
+
+from collections import Counter
+
+from .model import norm, uid
+
+MAJOR = {"new_parent", "reparent", "redefine", "merge", "split", "delete", "new_relation"}
+
+
+def issue(reason, item, category="invalid"):
+    return {"id": "H" + uid(reason, item), "reason": reason, "item": item, "category": category, "deps": []}
+
+
+def supported(evidence, fields):
+    return bool(evidence) and all(
+        q["quote"].strip() and q["quote"] in fields.get(q["field"], "") for q in evidence
+    )
+
+
+def validate_extraction(raw, fields, domain):
+    problems = []
+    counts = Counter(i["id"] for i in raw["nodes"] + raw["evidence"])
+    evidence = {}
+    for q in raw["evidence"]:
+        if not q["id"].strip() or counts[q["id"]] != 1 or not supported([q], fields):
+            problems.append(issue("引用ID重複または原文不一致", q))
+        else:
+            evidence[q["id"]] = q
+
+    def ok(x):
+        return x["evidence"] and all(e in evidence for e in x["evidence"])
+
+    nodes = {}
+    for n in raw["nodes"]:
+        if not n["id"].strip() or counts[n["id"]] != 1 or not norm(n["label"]):
+            problems.append(issue("IDまたは名称不正", n))
+        elif n["role"] not in domain["roles"][n["kind"]] or (
+            (n["kind"] == "Entity") != (n["status"] is None)
+        ):
+            problems.append(issue("役割またはstatus不正", n))
+        elif (
+            not ok(n)
+            or not n["surface"].strip()
+            or not any(n["surface"] in evidence[e]["quote"] for e in n["evidence"])
+        ):
+            problems.append(issue("表記または引用参照不正", n))
+        else:
+            nodes[n["id"]] = n
+    rels = []
+    seen = set()
+    for r in raw["relationships"]:
+        a, b = r["source"], r["target"]
+        key = (a, r["type"], b)
+        if r["type"] not in domain["relations"]:
+            problems.append(issue("未定義の関係", r, "new_relation"))
+        elif (
+            a not in nodes
+            or b not in nodes
+            or a == b
+            or not ok(r)
+            or key in seen
+            or domain["relations"][r["type"]] != [nodes[a]["kind"], nodes[b]["kind"]]
+        ):
+            problems.append(issue("端点・型・引用・重複を確認", r))
+        else:
+            seen.add(key)
+            rels.append(r)
+    for k, n in list(nodes.items()):
+        if n["kind"] == "State" and not any(r["source"] == k and r["type"] == "STATE_OF" for r in rels):
+            problems.append(issue("状態の対象が不明", n))
+            del nodes[k]
+    return {
+        "nodes": list(nodes.values()),
+        "relationships": [r for r in rels if r["source"] in nodes and r["target"] in nodes],
+        "evidence": list(evidence.values()),
+    }, problems
+
+
+def propose(source, graph, choices, candidates, domain):
+    quotes = {q["id"]: q for q in graph["evidence"]}
+    ids = {n["id"]: "F" + uid(source, n["id"]) for n in graph["nodes"]}
+    ops = {}
+    issues = []
+    counts = Counter(d["local_id"] for d in choices)
+    by_id = {d["local_id"]: d for d in choices}
+
+    def add(op, body, item, deps=(), reason="", hold="", origin="explicit"):
+        key = "O" + uid(source, op, body)
+        ops.setdefault(
+            key,
+            dict(
+                id=key,
+                op=op,
+                body=body,
+                source=source,
+                deps=list(deps),
+                evidence=[quotes[e] for e in item["evidence"]],
+                origin=origin,
+                reason=reason,
+                hold=hold,
+            ),
+        )
+        return key
+
+    for d in choices:
+        if d["local_id"] not in ids:
+            issues.append(issue("照合対象が存在しない", d))
+    fact_ops = {}
+    # 事例内の事実を分類とは独立に保持する。
+    for n in graph["nodes"]:
+        k = n["id"]
+        fact = {**n, "local_id": k, "id": ids[k]}
+        del fact["evidence"]
+        uncertain = n["uncertain"] or n["status"] == "unknown"
+        if n["kind"] == "Event" and not any(
+            r["source"] == k and r["type"] in ("ACTOR", "PARTICIPANT") and not r["uncertain"]
+            for r in graph["relationships"]
+        ):
+            uncertain = True
+        if n["kind"] == "State" and not any(
+            r["source"] == k
+            and r["type"] == "STATE_OF"
+            and not r["uncertain"]
+            and not next(x["uncertain"] for x in graph["nodes"] if x["id"] == r["target"])
+            for r in graph["relationships"]
+        ):
+            uncertain = True
+        fact_ops[k] = add("FACT", fact, n, hold="主体・対象または事実が不明" if uncertain else "")
+        d = by_id.get(k)
+        if counts[k] != 1 or not d["reason"].strip():
+            issues.append(issue("照合が欠落・重複または理由なし", {"local_id": k}))
+            continue
+        action, target, reason = d["action"], d["candidate_id"], d["reason"]
+        found = {c["id"]: c for c in candidates.get(k, [])}
+        if (
+            (target is not None and target not in found)
+            or (action in ("reuse", "alias", "subclass") and not target)
+            or (action == "new" and target is not None)
+        ):
+            issues.append(issue("候補ID不正", d))
+            continue
+        if action in MAJOR:
+            issues.append(issue(reason, dict(d, affected_ids=list(found)), action))
+            continue
+        deps = [fact_ops[k]]
+        hold = (
+            "要確認: " + reason
+            if action == "hold" or norm(n["label"]) in map(norm, domain.get("ambiguous", []))
+            else ""
+        )
+        if action == "alias" and norm(n["label"]) != norm(found[target]["name"]):
+            hold = "別名の意味を確認: " + reason
+        if action in ("new", "subclass") or not target:
+            cid = "C" + uid(n["kind"], norm(n["label"]))
+            data = dict(id=cid, kind=n["kind"], name=n["label"], definition=reason)
+            # 同じ事例の同種個体は、新規概念一つを共有する。
+            existing = next(
+                (o for o in ops.values() if o["op"] == "CONCEPT" and o["body"]["id"] == cid), None
+            )
+            if existing:
+                deps.append(existing["id"])
+            else:
+                deps.append(add("CONCEPT", data, n, deps, reason, hold, "inference"))
+            if action == "subclass":
+                deps.append(add("IS_A", dict(a=cid, b=target), n, deps, reason, hold, "inference"))
+            target = cid
+        elif action == "alias":
+            deps.append(add("ALIAS", dict(id=target, name=n["label"]), n, deps, reason, hold, "inference"))
+        add("LINK", dict(a=ids[k], b=target, decision=action), n, deps, reason, hold, "inference")
+    for r in graph["relationships"]:
+        a, b = r["source"], r["target"]
+        add(
+            "REL",
+            dict(a=ids[a], b=ids[b], type=r["type"]),
+            r,
+            [fact_ops[a], fact_ops[b]],
+            hold="関係不確実" if r["uncertain"] else "",
+        )
+    return list(ops.values()), issues
+
+
+def cyclic(parents, a, b):
+    stack = [b]
+    seen = set()
+    while stack:
+        x = stack.pop()
+        if x == a:
+            return True
+        if x not in seen:
+            seen.add(x)
+            stack.extend(parents.get(x, ()))
+    return False
+
+
+def validate_changes(ops, snapshot, source, fields, domain):
+    """確定グラフのコピーに順番に差分を重ねる。失敗した操作は入れない。"""
+    concepts = {c["id"]: c for c in snapshot["concepts"]}
+    names = {(c["kind"], norm(v)): c["id"] for c in concepts.values() for v in [c["name"], *c["aliases"]]}
+    facts = {f["id"]: f for f in snapshot["facts"] if f["source"] == source}
+    parents = {k: list(v["parents"]) for k, v in concepts.items()}
+    links = {r["a"] for r in snapshot["edges"] if r["op"] == "LINK"}
+    pairs = {(r["a"], r["b"], r.get("type")) for r in snapshot["edges"]}
+    errors = {}
+    for o in ops:
+        k, op, b = o["id"], o["op"], o["body"]
+        key = b.get("id")
+        a, t = b.get("a"), b.get("b")
+        name = norm(b.get("name", ""))
+        reason = ""
+        if source != o["source"] or not supported(o["evidence"], fields):
+            reason = "範囲または引用不正"
+        elif op == "CONCEPT":
+            if (
+                not name
+                or b["kind"] not in domain["roles"]
+                or key != "C" + uid(b["kind"], name)
+                or key in concepts
+                or (b["kind"], name) in names
+            ):
+                reason = "概念重複または型・ID不正。再利用を検討"
+            else:
+                names[b["kind"], name] = key
+                concepts[key] = b
+        elif op == "FACT":
+            if (
+                key in facts
+                or key != "F" + uid(source, b["local_id"])
+                or b["role"] not in domain["roles"].get(b["kind"], [])
+                or not any(b["surface"] in q["quote"] for q in o["evidence"])
+            ):
+                reason = "事例ID・役割・表記不正"
+            else:
+                facts[key] = b
+        elif op == "ALIAS":
+            if key not in concepts or not name or names.get((concepts[key]["kind"], name), key) != key:
+                reason = "別名競合または参照切れ"
+            else:
+                names[concepts[key]["kind"], name] = key
+        elif op == "IS_A":
+            if (
+                a not in concepts
+                or t not in concepts
+                or concepts[a]["kind"] != concepts[t]["kind"]
+                or cyclic(parents, a, t)
+                or t in parents.get(a, [])
+            ):
+                reason = "IS_A循環・重複・型または参照不正"
+            else:
+                parents.setdefault(a, []).append(t)
+        elif op == "LINK":
+            if a not in facts or t not in concepts or facts[a]["kind"] != concepts[t]["kind"] or a in links:
+                reason = "分類の型・参照・重複不正"
+            else:
+                links.add(a)
+        elif op == "REL":
+            pair = (a, t, b["type"])
+            if (
+                a not in facts
+                or t not in facts
+                or a == t
+                or pair in pairs
+                or domain["relations"].get(b["type"]) != [facts[a]["kind"], facts[t]["kind"]]
+            ):
+                reason = "関係の端点・型・重複不正"
+            else:
+                pairs.add(pair)
+        else:
+            reason = "未許可操作"
+        if reason:
+            errors[k] = reason
+    return errors
+
+
+def missing_targets(ops, errors):
+    """主体への辺とその実体が両方確定できるかを、操作の順序によらず判定する。"""
+    valid = [o for o in ops if not o["hold"] and o["id"] not in errors]
+    entities = {o["body"]["id"] for o in valid if o["op"] == "FACT" and o["body"]["kind"] == "Entity"}
+    supported_facts = set()
+    for op in valid:
+        b = op["body"]
+        if op["op"] == "REL" and b["type"] in ("ACTOR", "PARTICIPANT", "STATE_OF") and b["b"] in entities:
+            supported_facts.add(b["a"])
+    return {
+        o["id"]
+        for o in valid
+        if o["op"] == "FACT"
+        and o["body"]["kind"] in ("Event", "State")
+        and o["body"]["id"] not in supported_facts
+    }
+
+
+def partition(ops, errors, issues, version=2):
+    ready = []
+    held = list(issues)
+    allowed = set()
+    # 版1の保存記録を再現するときだけ当初の承認規則を維持する。
+    blocked = missing_targets(ops, errors) if version >= 2 else set()
+    for o in ops:
+        reason = errors.get(o["id"]) or o["hold"]
+        if o["id"] in blocked:
+            reason = "主体または状態の対象が保留"
+        if not reason and not set(o["deps"]) <= allowed:
+            reason = "依存操作が保留"
+        if reason:
+            held.append({**o, "category": "invalid" if o["id"] in errors else "review", "hold": reason})
+        else:
+            allowed.add(o["id"])
+            ready.append(o)
+    return ready, held

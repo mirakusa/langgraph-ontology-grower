@@ -1,0 +1,169 @@
+"""python -m builder --help"""
+
+import argparse
+import os
+import re
+from pathlib import Path
+
+from core.audit import audit
+from core.batch import batch
+from core.files import lines, read
+from core.model import domain, encode
+from core.recheck import recheck
+from core.report import command, report
+from domains.hiyari.evaluate import evaluate
+from domains.hiyari.input import LOCAL, MANIFEST, adapt, fetch, manifest, rows
+from providers.llm import Stop, create
+from providers.llm.codex import doctor
+from providers.store import Memory, Neo
+
+
+def folder(name):
+    if not name or not re.fullmatch("[A-Za-z0-9_-]{1,70}", name):
+        raise Stop("run_id")
+    return Path("runs") / name
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument(
+        "cmd",
+        choices=[
+            "doctor",
+            "status",
+            "fetch",
+            "validate",
+            "init",
+            "run",
+            "report",
+            "review",
+            "search",
+            "replay",
+            "verify",
+            "audit",
+            "recheck",
+        ],
+    )
+    p.add_argument("--run", default="sample")
+    p.add_argument("--from-run")
+    p.add_argument("--comparison")
+    p.add_argument("--manifest", type=Path, default=MANIFEST)
+    p.add_argument("--input", type=Path, default=LOCAL / "hiyari.jsonl")
+    p.add_argument("--title-only", action="store_true")
+    p.add_argument("--limit", type=int)
+    p.add_argument("--included-usage-confirmed", action="store_true")
+    p.add_argument("--decision", choices=["approve", "reject", "hold"])
+    p.add_argument("--id")
+    p.add_argument("--terms", nargs="+")
+    a = p.parse_args()
+    if a.limit is not None and a.limit < 1:
+        p.error("--limit must be positive")
+    root = folder(a.run)
+    if a.cmd == "status":
+        order = read(root / "manifest.json")
+        if not order:
+            raise Stop("unknown_run")
+        progress = read(root / "progress.json", {"completed": 0, "next_id": order[0]})
+        calls = lines(root / "calls.jsonl")
+        print(
+            encode(
+                dict(
+                    total=len(order),
+                    **progress,
+                    provider_calls=sum(c["mode"] == "call" for c in calls),
+                    last_response=calls[-1] if calls else None,
+                )
+            )
+        )
+        return
+    if a.cmd == "doctor":
+        print(encode(doctor(os.getenv("CODEX_BIN", "codex"))))
+        print("追加クレジット設定は本人確認が必要です。推論なし。")
+        return
+    config = domain("domains/hiyari/domain.yaml")
+    if a.cmd in ("fetch", "validate", "run"):
+        ids = manifest(a.manifest)
+        if a.cmd == "fetch":
+            print(fetch(ids))
+            return
+        data = rows(a.input)
+        if a.cmd == "validate":
+            print(
+                "manifest",
+                len(ids),
+                "available",
+                sum(k in data for k in ids),
+                "situation",
+                sum(bool(data.get(k, {}).get("situation")) for k in ids),
+            )
+            return
+        if a.title_only:
+            ids = ids[:1]
+        docs = {k: adapt(data[k], a.title_only) if k in data else None for k in ids}
+        if not any(docs.values()):
+            raise Stop("no_input")
+        if os.getenv("LLM_PROVIDER") == "replay":
+            raise Stop("use replay command")
+        provider = create(a.included_usage_confirmed)
+    if a.cmd == "replay":
+        src = folder(a.from_run)
+        if src == root or root.exists() or os.getenv("LLM_PROVIDER") != "replay":
+            raise Stop("LLM_PROVIDER=replay と新しい再生先を指定してください")
+        origin = read(src / "settings.json")
+        if not origin or origin["mode"] in ("recheck", "replay"):
+            raise Stop("推論した元の実行を指定してください")
+        replay = Memory()
+        batch(
+            root,
+            read(src / "inputs.json"),
+            origin["domain"],
+            create(replay=src),
+            replay,
+            a.limit,
+            "replay",
+            version=origin["pipeline_version"],
+        )
+        print(encode(report(root, replay.snapshot())))
+        return
+    db = Neo(a.run)
+    try:
+        if a.cmd == "init":
+            db.init()
+            print("revision", db.revision())
+        elif a.cmd == "run":
+            batch(
+                root,
+                docs,
+                config,
+                provider,
+                db,
+                a.limit,
+                "title" if a.title_only else "normal",
+                read(LOCAL / "fetch_errors.json", {}),
+                version=read(root / "settings.json", {}).get("pipeline_version", 2),
+            )
+            print(encode(report(root, db.snapshot())))
+        elif a.cmd == "recheck":
+            recheck(folder(a.from_run), root, db)
+            print(encode(report(root, db.snapshot())))
+        elif a.cmd == "verify":
+            print(encode(evaluate(root, db, folder(a.comparison) if a.comparison else None)))
+        elif a.cmd == "audit":
+            result = audit(root, db, folder(a.from_run) if a.from_run else None)
+            print(encode(result))
+            if result["errors"]:
+                raise Stop("audit_failed")
+        else:
+            command(a, root, db)
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main()
+    except Stop as e:
+        raise SystemExit(str(e))
+    except Exception as e:
+        raise SystemExit(type(e).__name__ + " (実行設定と進捗を確認してください)") from None
