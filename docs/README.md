@@ -1,8 +1,17 @@
-# 実行ガイド
+# LOG（LangGraph Ontology Grower）実行ガイド
 
 [プロジェクト概要](../README.md) · [31件の検証結果](../RESULTS.md) · [LangGraph の解説](../LANGGRAPH.md)
 
-初めて実行する場合は、手順1〜5でヒヤリ・ハット事例を1件処理し、結果を確認できます。コマンドはすべてリポジトリのルートで実行します。例では実行 ID を `study` とします。
+手順1〜5でヒヤリ・ハット事例を1件処理し、結果を確認できます。例では実行 ID を `study` とします。
+
+初めて LOG を使う場合は、リポジトリを取得します。
+
+```sh
+git clone https://github.com/mirakusa/langgraph-ontology-grower.git
+cd langgraph-ontology-grower
+```
+
+以降のコマンドはリポジトリのルートで実行してください。
 
 - [環境を準備する](#1-python-環境を準備する)
 - [事例を取得する](#4-事例を取得する)
