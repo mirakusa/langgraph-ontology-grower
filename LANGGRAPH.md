@@ -1,5 +1,7 @@
 # 事例1件を LangGraph で追う
 
+[プロジェクト概要](README.md) · [実行ガイド](docs/README.md) · [31件の検証結果](RESULTS.md)
+
 まず [core/workflow.py](core/workflow.py) の `workflow` を開き、下部の `steps`、`add_edge`、`add_conditional_edges` を確認してください。この3か所にノードの実体、固定した遷移、結果に応じて選ぶ遷移が集まっています。
 
 ```mermaid
@@ -33,27 +35,27 @@ flowchart TD
 |Commit / `commit`|approved、revision、change_id|1件分の変更と適用記録を同じトランザクションに入れ、applied を真にする|
 |Record / `record`|ここまでの状態|result と事例別 JSON。0263は partial。ここで END に進み、外側のループが0220を開始|
 
-`traced` で各関数を包み、`runs/sample/nodes.jsonl` の各行にその時点の input と戻り値 output を残します。次の例で原文を表示せずに状態の更新箇所を調べられます。
+`traced` で各関数を包み、`nodes.jsonl` の各行にその時点の input と戻り値 output を残します。実行ログはローカルで生成されます。[実行ガイド](docs/README.md) の手順5を終えたら、次の例で原文を表示せずに状態の更新箇所を調べられます。別の実行 ID を使った場合は `study` を置き換えてください。
 
 ```sh
 python - <<'PY'
 import json
 from pathlib import Path
-for line in Path("runs/sample/nodes.jsonl").open():
+for line in Path("runs/study/nodes.jsonl").open():
     row = json.loads(line)
     if row["source"] == "0263":
         print(row["node"], list(row["output"]))
 PY
 ```
 
-## 0263の1件目を入力からDBまでたどる
+## 1件目の事例0263を入力からDBまでたどる
 
-出典は厚生労働省の [0263](https://anzeninfo.mhlw.go.jp/hiyari/hiy_0263.html) です。原文全文から更新引数、登録結果までの対応はローカルの [処理記録](runs/sample/trace-0263.md) にあります。以下は実モデルによる今回の結果です。文字列の一致を確認できても、意味判断の正しさまでは証明できません。
+出典は厚生労働省の [0263](https://anzeninfo.mhlw.go.jp/hiyari/hiy_0263.html) です。手元の処理記録は `runs/study/trace-0263.md` で確認できます。以下は実行 ID `sample` での検証例です。再実行時には抽出結果や変更 ID が変わる場合があります。
 
 1. 入力は題名と状況欄です。題名で通行者との衝突未遂が分かり、状況欄から通過した場所と運搬の目的が分かります。業種、原因、対策や検索語は渡しません。
 2. 抽出では n1 が機器、n6 がシャッター、n13 が通過です。n13 から n1 に ACTOR、n6 に THROUGH が向きます。n14 の横断は attempted、n15 の衝突は near_miss、n12 の停止は negated です。停止の表記が原文の「一次停止」と概念名「一時停止」で異なることも追えます。
 3. 1件目なので照合候補は空です。n1 には new が返り、Python は事例に固有の FACT、共有する CONCEPT、両者を結ぶ LINK を作りました。n11 の運搬は intended という目的表現で、モデルは主体を不確かとしました。この FACT と依存する分類・関係を保留しています。
-4. 検証後、変更 ID `69faa521cabf4fa1055e40d6` を割り当てました。以下は LINK に使用した [定型 Cypher](providers/store.py) です。登録した全パラメーターは [このファイル](runs/sample/cypher/69faa521cabf4fa1055e40d6.json) にあります。
+4. 検証後、変更 ID `69faa521cabf4fa1055e40d6` を割り当てました。以下は LINK に使用した [定型 Cypher](providers/store.py) です。全パラメーターは `runs/<実行ID>/cypher/<変更ID>.json` に保存されます。
 
 ```cypher
 MATCH (a:OBFact {space:$s,id:$a}),(b:OBConcept {space:$s,id:$b})
@@ -86,7 +88,7 @@ graph LR
   R -->|INSTANCE_OF| C
 ```
 
-[0220](https://anzeninfo.mhlw.go.jp/hiyari/hiy_0220.html) の Retrieve は「フォークリフト」と「衝突」を取得しました。1台目を下位の型式に分類し、2台目を既存のフォークリフトに結びました。後退する車両は2台で、衝突は1件です。発生済みの actual は事例の出来事にだけ付くので、共有する「衝突」から発生・未遂を決めることはありません。[2件目の処理記録](runs/sample/trace-0220.md) で候補と根拠を比較できます。
+[0220](https://anzeninfo.mhlw.go.jp/hiyari/hiy_0220.html) の Retrieve は「フォークリフト」と「衝突」を取得しました。1台目を下位の型式に分類し、2台目を既存のフォークリフトに結びました。後退する車両は2台で、衝突は1件です。発生済みの actual は事例の出来事にだけ付くので、共有する「衝突」から発生・未遂を決めることはありません。[2件目まで実行](docs/README.md#先頭2件から全件へ進む)すると、`runs/study/trace-0220.md` で候補と根拠を比較できます。
 
 ## 条件分岐と障害の見分け方
 

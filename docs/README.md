@@ -1,0 +1,266 @@
+# 実行ガイド
+
+[プロジェクト概要](../README.md) · [31件の検証結果](../RESULTS.md) · [LangGraph の解説](../LANGGRAPH.md)
+
+初めて実行する場合は、手順1〜5でヒヤリ・ハット事例を1件処理し、結果を確認できます。コマンドはすべてリポジトリのルートで実行します。例では実行 ID を `study` とします。
+
+- [環境を準備する](#1-python-環境を準備する)
+- [事例を取得する](#4-事例を取得する)
+- [1件処理して結果を見る](#5-1件処理して結果を見る)
+- [先頭2件から全件へ進む](#先頭2件から全件へ進む)
+- [保留を確認する](#保留を確認する)
+- [再生と監査](#再生と監査)
+- [出力ファイル一覧](#出力ファイル一覧)
+- [Azure OpenAI への切り替え](#azure-openai-への切り替え)
+
+## 1. Python 環境を準備する
+
+Python 3.12、uv、macOS または Linux を想定しています。初回は仮想環境を作成して依存パッケージをインストールします。
+
+```sh
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install -r requirements.lock
+python -m pytest -q tests/test_workflow.py
+```
+
+このテストは合成データで LangGraph を動かします。外部の LLM や DB には接続しません。新しいターミナルで作業を再開するときは `source .venv/bin/activate` を実行してください。
+
+`requirements.lock` は検証時のバージョン、`requirements.txt` は互換範囲です。Codex を使う場合、Azure 用の SDK は不要です。
+
+## 2. Codex CLI を準備する
+
+実データの抽出と照合には、標準で [Codex CLI](https://developers.openai.com/codex/cli/) を使用します。未導入の場合は Node.js 環境で次のコマンドを実行します。
+
+```sh
+npm install -g @openai/codex
+```
+
+すでに ChatGPT で認証済みの場合は `codex login` を省けます。実行ファイルが PATH にない場合は `export CODEX_BIN=/absolute/path/to/codex` で場所を指定します。
+
+```sh
+codex login
+codex login status
+python -m builder doctor
+```
+
+`doctor` は実行ファイル、バージョン、必要なフラグ、ログイン方式を調べます。推論は行いません。未ログイン、API キー認証、認証方式を判別できない場合は処理を開始しません。アプリは認証ファイルを読み取らず、認証設定も変更しません。
+
+### 利用枠の確認
+
+**ChatGPT ログインや呼び出し回数の制限だけでは、プラン上限後の追加消費を防げません。** 開始・再開前に、本人が ChatGPT の「設定 → 使用状況」などで、次のどちらかを確認してください。
+
+- 追加クレジットの残高がなく、自動購入も無効になっている。
+- サービス側の設定で追加消費が禁止されている。
+
+確認できた場合に限り `--included-usage-confirmed` を付けます。確認はそのコマンドで実行するバッチに適用されます。詳しくは [利用枠とクレジットの説明](https://help.openai.com/en/articles/12642688-chatgpt-rate-card-for-plus-pro-and-business) を参照してください。
+
+`LLM_PROVIDER` の既定値は `codex_cli` です。OpenAI API キーは不要で、Azure や他サービスへの自動切り替えはありません。通常は1事例につき抽出と照合で2回 CLI を起動します。起動回数と内部のリクエスト数は異なります。CLI の既定モデルを使い、取得できないモデル ID やプラン消費量は不明として扱います。
+
+[呼び出しコード](../providers/llm/codex.py) で `--ignore-user-config` などの必須フラグを確認できます。関連資料は [非対話モード](https://learn.chatgpt.com/docs/non-interactive-mode) と [設定リファレンス](https://learn.chatgpt.com/docs/config-file/config-reference) です。
+
+## 3. 専用の Neo4j を起動する
+
+Docker Compose とローカル配布版のどちらか一方を使います。既存の業務用 DB とは分けてください。
+
+### Docker Compose を使う場合
+
+```sh
+cp -n .env.example .env
+chmod 600 .env
+# .env の NEO4J_PASSWORD に専用のランダムなパスワードを設定してから起動
+docker compose up -d
+```
+
+[Compose 設定](../compose.yaml) では専用ボリューム `ontology_data` を使います。ポートは `NEO4J_BOLT_PORT`（既定17687）と `NEO4J_HTTP_PORT`（17474）で変更できます。アプリは 127.0.0.1 の Bolt に接続します。`.env` から読み取るのは DB のパスワードと Bolt ポートだけです。終了時は `docker compose stop` を実行します。
+
+### ローカル配布版を使う場合
+
+31件の検証では Neo4j Community 5.26.35 と Java 21 を使用しました。配布ファイルと DB はリポジトリに含まれません。
+
+1. [Neo4j の配布元](https://neo4j.com/deployment-center/) から Community 5.26.35 Unix 版を入手します。SHA-256 を照合して `.runtime/neo4j-community-5.26.35` に展開します。
+2. 初回のみ、`.env` も DB もない状態で以下を実行します。
+
+```sh
+uv pip install --target .runtime/java 'jdk4py==21.0.13.1'
+sh local-db.sh setup
+```
+
+3. 停止している場合は起動します。配布版では HTTP を無効化しています。
+
+```sh
+sh local-db.sh status
+sh local-db.sh start
+```
+
+作業終了後は `sh local-db.sh stop` を実行します。
+
+## 4. 事例を取得する
+
+[厚生労働省の事例集](https://anzeninfo.mhlw.go.jp/hiyari/anrdh00.html) から[目録](../projects/hiyari_sample/manifest.json)の31件を取得します。[利用規約](https://www.mhlw.go.jp/chosakuken/index.html) を確認してください。
+
+```sh
+python -m builder fetch
+python -m builder validate
+```
+
+全件で状況欄を取得できた場合の表示は `manifest 31 available 31 situation 31` です。原文のうち LLM に渡すのはタイトルと状況欄だけです。状況欄がない場合はタイトルのみで進めます。
+
+- 取得済みの JSONL、HTML の順にキャッシュを優先します。取得時には robots.txt を確認し、3秒以上の間隔を空けます。画像は取得しません。
+- アクセス制限を受けたら以降のリクエストを抑止します。エラーは `data/local/fetch_errors.json` に記録します。取得できなかった ID は失敗として記録し、ほかの事例の処理を続けます。
+- 手元に原文があれば `fetch` を省けます。`data/local/hiyari.jsonl` に UTF-8 で1行1件を置いてください。各行のキーは `id`（四桁の文字列）、`title`、`situation`（欠落時 null）、`url`、`retrieved_at`（ISO 8601）です。
+- 対象を変える場合は `--manifest FILE` で `expected_count` と `ids` を含む JSON を指定します。目録の長さ・重複・形式を検査します。`validate` と `run` には `--input FILE` で別の JSONL も指定できます。
+
+## 5. 1件処理して結果を見る
+
+[利用枠の確認](#利用枠の確認)を済ませたうえで実行してください。
+
+```sh
+python -m builder init --run study
+python -m builder run --run study --limit 1 --included-usage-confirmed
+```
+
+`init` は制約と実行領域を用意します。ほかの用途のノードがある DB は拒否し、既存の領域を削除しません。
+
+先頭の事例を処理したら、まず **`runs/study/TBox.md`** を開いてください。登録した概念の名前、親子関係、初出の事例がわかります。`runs/study/trace-0263.md` では、入力から候補、判断理由、実際の登録内容までを追えます。保留があれば `runs/study/pending.json` に理由が残ります。
+
+## 先頭2件から全件へ進む
+
+`--limit` は目録の先頭から数えます。手順5の続きでは、同じ実行 ID で次のコマンドを使うと2件目だけを追加処理して停止します。
+
+```sh
+python -m builder run --run study --limit 2 --included-usage-confirmed
+python -m builder status --run study
+```
+
+先頭2件の JSON、適用記録、取得した候補は自動検査されます。残りを処理するには件数制限を外します。最初から31件を連続処理する場合も、`init` の直後にこのコマンドを実行します。
+
+```sh
+python -m builder run --run study --included-usage-confirmed
+```
+
+### 途中で停止したとき
+
+`status` はローカルの進捗を読みます。停止理由は `runs/study/progress.json` と `runs/study/stops.jsonl` を確認してください。原因を解消し、利用枠を確認してから同じ ID で上記のコマンドを再実行すると、未完了の工程から再開します。
+
+- 検証不備は各工程で最大2回再試行します。認証、上限、通信、予期しない終了、タイムアウトの場合はバッチを停止します。応答保存前の停止では再送分の利用枠を再度消費する場合があります。
+- タイムアウトは既定で1回240秒です。`export CODEX_TIMEOUT_SECONDS=480` で変更できます。
+- 同じ実行領域で複数のバッチを同時に起動しないでください。原文やプロバイダーを変更した場合は、新しい実行 ID を使います。
+
+## 保留を確認する
+
+```sh
+python -m builder review --run study
+```
+
+一覧の最上位にある `id` を変数 `REVIEW_ID` に設定し、原文、候補、差分、理由、依存先と後続操作を確認します。
+
+```sh
+python -m builder review --run study --id "$REVIEW_ID"
+```
+
+判断に応じて次のうち **1つだけ** を実行します。
+
+```sh
+# 保留を続ける
+python -m builder review --run study --id "$REVIEW_ID" --decision hold
+# 承認する
+python -m builder review --run study --id "$REVIEW_ID" --decision approve
+# 却下する
+python -m builder review --run study --id "$REVIEW_ID" --decision reject
+```
+
+承認時は最新のグラフで再検証し、通常と同じトランザクションで反映します。未承認の依存先があれば、先にそれを確認します。重大な再編と検証違反の強制適用はできません。
+
+`python -m builder report --run study` でレポートを更新します。初回の処理結果は保持し、承認後の保留残数を別に集計します。
+
+## 検索と代表例の検証
+
+```sh
+python -m builder search --run study --terms 機器=フォークリフト 設備=シャッター 作業=運搬
+```
+
+`search` は役割ごとに確定した概念の名称・別名を照合し、同じ事例で全条件を満たす経路だけを返します。上位概念へは最大4段までたどり、兄弟概念へは降りません。必要な分類が保留中なら検索結果が空になることがあります。
+
+タイトル単独との比較には別の領域で先頭1件を追加処理します。比較用の利用枠も確認してください。
+
+```sh
+python -m builder init --run title-check
+python -m builder run --run title-check --title-only --included-usage-confirmed
+python -m builder verify --run study --comparison title-check
+```
+
+`verify` は代表例を点検します。機器と設備に結ばれた通過イベントの引用に「作業名＋するため」がある経路を `purpose_evidence` に分けます。目的の記載から作業の完了を推認しません。検索条件や評価用 ID は推論に使いません。
+
+## 再生と監査
+
+```sh
+LLM_PROVIDER=replay python -m builder replay --from-run study --run study-playback
+python -m builder audit --run study --from-run study-playback
+```
+
+`replay` は保存した応答と照合候補を使い、独立したメモリ上のグラフを順次組み立てます。新たな推論は行いません。未使用の実行 ID を指定してください。部分的な記録は `--limit 2` などで完成した範囲を指定します。入力と一致する記録がない場合は停止し、後日の人による承認は再生しません。
+
+`audit` は登録値、根拠、依存、参照、循環、対象の欠けた状態や出来事を点検します。`--from-run` で全件再生した領域を渡すと、各事例の確定分・保留分も比較します。
+
+### 承認規則を変えて再検証する
+
+```sh
+python -m builder init --run study-checked
+python -m builder recheck --from-run study --run study-checked
+python -m builder audit --run study-checked
+```
+
+`recheck` は、完了済みで人の判断をまだ適用していない実行の差分を、別の領域で目録順に再検証します。元の保留を維持し、新たに問題が判明した操作とそれに依存する操作を確定対象から外します。前の事例の分類を保留して参照先がなくなった場合も保留します。
+
+原文や抽出結果に手を加えず、追加推論も行いません。候補と照合結果は当初の記録です。確定グラフと保留一覧の確認には再検証後の領域、推論時刻、再試行、SQLite の確認には元の実行を使います。
+
+新規実行では承認規則の版2を使い、主体への関係とその先の実体がどちらも確定できるかを検査します。過去の実験を再開・再生するときは元の版を維持します。[版1で見つかった問題と修正結果](../RESULTS.md) も参照してください。
+
+## 出力ファイル一覧
+
+実行 ID ごとに `runs/<run_id>/` に保存します。原文、ログ、DB データ、ローカル設定は Git の管理外です。外部に再配布しないでください。
+
+| ファイル | 内容 |
+| --- | --- |
+| `TBox.md`、`summary.json` | 概念一覧と階層、処理件数の集計 |
+| `trace-*.md`、`snapshot.json` | 先頭事例の詳細、グラフの読み取り結果 |
+| `pending.json`、`reviews.jsonl` | 保留一覧と人の判断履歴 |
+| `settings.json`、`inputs.json`、`manifest.json` | 設定、原文と版、実行順 |
+| `state.sqlite`、`nodes.jsonl` | LangGraph のチェックポイント、各ノードの入力と戻り値 |
+| `calls.jsonl`、`responses/` | 呼び出し・障害・所要時間・取得可能なトークン数と検証済み応答。使用量の null は不明 |
+| `cases/`、`changes.jsonl`、`cypher/` | 事例別の最終状態、時系列の変更、実行した更新文と引数 |
+| `first-two.json`、`verification.json`、`search.json`、`audit.json` | 先頭2件の検査、代表例の照合、検索結果、監査結果 |
+
+確定知識と適用記録の正本は Neo4j です。状態ファイルやログだけを消して同じ ID を使い直さないでください。
+
+## 開発用テスト
+
+```sh
+python -m pytest -q
+TEST_NEO4J=1 python -m pytest -q
+ruff check builder.py core domains providers tests
+```
+
+実 DB と Azure SDK の結合テストは前提がなければスキップします。`TEST_NEO4J=1` の場合は起動中の専用 DB に合成データ用の独立した領域を作ります。[ワークフローのテスト](../tests/test_workflow.py) には別分野のサーバー事例もあります。[分野設定](../domains/incident/domain.yaml) と合成応答を使っています。
+
+## Azure OpenAI への切り替え
+
+[Microsoft の構造化出力の説明](https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs) に従い、v1 と strict JSON Schema をサポートするデプロイを用意します。Azure のテストは模擬通信のみです。実行前に Azure 側の料金・認証・利用条件を確認してください。
+
+```sh
+uv pip install -r requirements-azure.txt
+export LLM_PROVIDER=azure_openai
+export AZURE_OPENAI_BASE_URL=
+export AZURE_OPENAI_DEPLOYMENT=
+export AZURE_OPENAI_API_KEY=
+```
+
+上の3変数に安全な方法で値を設定し、新しい実行領域で開始します。
+
+```sh
+python -m builder init --run azure-study
+python -m builder run --run azure-study
+```
+
+接続先は HTTPS の Azure ホストと `/openai/v1/` に限定し、model にはデプロイ名を渡します。設定が欠けていれば接続前に停止します。SDK の自動再試行は0回で、公開 API へのフォールバックはありません。秘密値は State に入れません。既定のプロバイダーに戻すには `unset LLM_PROVIDER` を実行してください。
