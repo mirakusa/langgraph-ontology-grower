@@ -9,6 +9,7 @@ from core.audit import audit
 from core.batch import batch
 from core.files import lines, read
 from core.model import domain, encode
+from core.pending import aggregate_pending, pending_markdown
 from core.quality import Questions, evaluate_run
 from core.quality_report import compare_runs, markdown
 from core.recheck import recheck
@@ -59,12 +60,21 @@ def main():
     p.add_argument("--limit", type=int)
     p.add_argument("--included-usage-confirmed", action="store_true")
     p.add_argument("--decision", choices=["approve", "reject", "hold"])
+    p.add_argument("--grouped", action="store_true", help="review: 未解決の上位概念案と依存保留を集計")
     p.add_argument("--id")
     p.add_argument("--terms", nargs="+")
     a = p.parse_args()
     if a.limit is not None and a.limit < 1:
         p.error("--limit must be positive")
     root = folder(a.run)
+    if a.grouped:
+        if a.cmd != "review" or a.decision or a.id is not None:
+            p.error("--grouped は review の一覧専用です。--decision、--id は指定できません")
+        if not (root / "manifest.json").is_file():
+            raise Stop("unknown_run")
+        result = aggregate_pending(root)
+        print(pending_markdown(result) if a.format == "markdown" else encode(result))
+        return
     if a.cmd == "quality":
         if a.from_questions and not a.from_run:
             p.error("--from-questions には --from-run が必要です")

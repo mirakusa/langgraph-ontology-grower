@@ -5,23 +5,33 @@ from providers.llm import Stop
 from providers.store import Neo, statements
 
 
-def pending(root):
+def pending_cases(root):
+    """個別レビューと集約で同じ未解決判定を使い、集約時は抽出結果も参照できるようにする。"""
     decisions = {r["id"]: r["decision"] for r in lines(root / "reviews.jsonl")}
     for sid in read(root / "manifest.json", []):
         case = read(root / "cases" / (sid + ".json"))
         if not case:
             continue
+        queue = []
         for o in case["held"]:
             review_id = uid(sid, o["id"])
             if decisions.get(review_id) not in ("approve", "reject"):
-                yield dict(
-                    id=review_id,
-                    source=sid,
-                    fields=case["source"]["fields"],
-                    candidates=case["candidates"],
-                    proposal=o,
-                    dependents=[x["id"] for x in case["held"] if o["id"] in x["deps"]],
-                )
+                queue.append((review_id, o))
+        if queue:
+            yield sid, case, queue
+
+
+def pending(root):
+    for sid, case, queue in pending_cases(root):
+        for review_id, o in queue:
+            yield dict(
+                id=review_id,
+                source=sid,
+                fields=case["source"]["fields"],
+                candidates=case["candidates"],
+                proposal=o,
+                dependents=[x["id"] for x in case["held"] if o["id"] in x["deps"]],
+            )
 
 
 def decide(root, db, review_id, decision):

@@ -162,10 +162,13 @@ def tbox(root, snap, stats):
             if proposal["category"] not in types:
                 continue
             item = proposal["item"]
-            targets = "、".join(
-                concepts.get(k, {}).get("name", "未確定") + " (" + k + ")"
-                for k in item.get("affected_ids", [])
-            )
+            # 上位概念案の affected_ids は照合時の全候補。子として指定したのは candidate_id のみ。
+            ids = item.get("affected_ids", [])
+            if proposal["category"] == "new_parent":
+                ids = [item["candidate_id"]] if item.get("candidate_id") else []
+            targets = "、".join(concepts.get(k, {}).get("name", "未確定") + " (" + k + ")" for k in ids)
+            if proposal["category"] == "new_parent":
+                targets = "子候補（未確定）: " + (targets or "指定なし")
             notes.append(f"- {p['source']}　{p['id']}　{md(proposal['reason'])}　{md(targets)}")
         content.extend(["", "## 保留中の" + title, "", *(notes or ["なし"])])
     content.extend(
