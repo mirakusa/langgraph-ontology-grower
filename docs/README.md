@@ -19,6 +19,7 @@ cd langgraph-ontology-grower
 - [先頭2件から全件へ進む](#先頭2件から全件へ進む)
 - [保留を確認する](#保留を確認する)
 - [再生と監査](#再生と監査)
+- [保存結果の品質評価](#保存結果の品質評価)
 - [出力ファイル一覧](#出力ファイル一覧)
 - [Azure OpenAI への切り替え](#azure-openai-への切り替え)
 
@@ -225,6 +226,61 @@ python -m builder audit --run study-checked
 原文や抽出結果に手を加えず、追加推論も行いません。候補と照合結果は当初の記録です。確定グラフと保留一覧の確認には再検証後の領域、推論時刻、再試行、SQLite の確認には元の実行を使います。
 
 新規実行では承認規則の版2を使い、主体への関係とその先の実体がどちらも確定できるかを検査します。過去の実験を再開・再生するときは元の版を維持します。[版1で見つかった問題と修正結果](../RESULTS.md) も参照してください。
+
+## 保存結果の品質評価
+
+`quality` は保存済みの実行を **初回の自動承認時点** で評価します。Python 環境だけで実行でき、モデル呼び出しや Neo4j の起動は不要です。出力は標準出力のみです。下の例では新しい保存先を使います。
+
+```sh
+mkdir -m 700 runs/eval-study
+python -m builder quality --run study-checked > runs/eval-study/single.json
+python -m builder quality --from-run study --run study-checked > runs/eval-study/diff.json
+python -m builder quality --from-run study --run study-checked --format markdown > runs/eval-study/diff.md
+```
+
+`manifest.json` の順に `cases/<ID>.json` を読み、初回の確定操作を `snapshot.json` と照合します。確定操作が保存グラフにないなど、不整合があれば停止します。初回分だけで検索用グラフをメモリ上に復元するので、後日追加された分類・親・別名は含みません。保留も後日の判定を引かず、事例記録の `held` を使います。処理中に人が介入した場合、後続の推論への影響まで取り消すものではありません。
+
+| 指標 | 分子 | 分母 |
+| --- | --- | --- |
+| 事実保留率 | FACT が明示的に保留された項目 | 判定できた抽出項目 |
+| 確定事実の未分類率 | FACT のみで確定 LINK がない項目 | 分類済み＋事実のみ |
+| 概念共有率 | 2事例以上で直接参照された概念 | LINK から直接参照された概念 |
+
+事例IDとローカルIDで抽出項目と FACT を対応付け、その事実からの LINK を調べます。同一事例で同じ概念を何度使っても共有判定では1事例です。FACT の確定・保留の両方がない、または両方ある項目は判定不能、事例記録のない ID は未処理・欠落として別掲します。依存する LINK なども含む**保留操作数**は項目数ではありません。分母0は算出不能（JSON の `value: null`）です。
+
+比較は `after`（`--run`）から `before`（`--from-run`）を引きます。JSON の `diff.inputs` は入力集合・共通IDの順序・入力欄と本文（`source.fields` のハッシュ、取得日時などは除外）の違いを示します。入力差・欠落・判定不能があれば全体差は比較不能（`null`）。事例別の変化は参考値で、`cases` の項目IDは別の抽出でも同じ対象を指すとは限りません。率の差は JSON では比率の差、表ではパーセントポイントです。
+
+### 分野別の検索条件
+
+例は合成データです。対象と正例は原文から事前に決め、評価用 JSON として保存してください。下の例では `runs/eval-study/questions.json` とします。
+
+```json
+{
+  "targets": ["a", "b", "c"],
+  "queries": {
+    "運搬目的込み": {
+      "terms": {"work": "運搬"},
+      "statuses": {"work": ["actual", "intended"]},
+      "positives": ["a", "b"]
+    },
+    "運搬中": {
+      "terms": {"work": "運搬"},
+      "statuses": {"work": ["actual"]},
+      "positives": ["a"],
+      "unknown": ["b"]
+    }
+  }
+}
+```
+
+```sh
+python -m builder quality --run study-checked --from-run study \
+  --questions runs/eval-study/questions.json --format markdown > runs/eval-study/search.md
+```
+
+- `terms` は分野の role と検索語です。既存の [検索](../core/search.py) で確定分類から別名・上位概念を含めて照合し、全条件を同一事例内で要求します。`statuses` はその語に一致した事実の状態を絞ります。省略時は全状態です。`actual` は終了した動作にも付くため、実施中の証明にはなりません。引用の字面や保留候補を確定分類に加えません。
+- `targets` の処理済みIDだけが対象です。例えば12件を指定したら残りは負例にしません。`unknown` は取得結果には残し、見逃し・誤一致から除きます。`positives` を省くと未採点、空配列は正例0件として採点します。正例・判断不能は対象内で重複しないようにします。
+- 既定では同じ問いを両方に適用します。`--from-questions` で比較元だけ別の JSON を指定できます。対象・条件・正例・判断不能に違いがある問いは検索差を出さず、変更点を示します。同条件なら取得・見逃し・誤一致の追加／除外IDを `diff.queries` で確認できます。
 
 ## 出力ファイル一覧
 

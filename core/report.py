@@ -65,12 +65,18 @@ def table(row):
     return "| " + " | ".join(md(x) for x in row) + " |"
 
 
-def tbox(root, snap, stats):
-    concepts = {c["id"]: c for c in snap["concepts"]}
+def concept_uses(snap):
+    """直接分類した事例の集合。親への間接参照、同一事例の重複は数えない。"""
     uses = defaultdict(set)
     for edge in snap["edges"]:
         if edge["op"] == "LINK":
             uses[edge["b"]].add(edge["source"])
+    return uses
+
+
+def tbox(root, snap, stats):
+    concepts = {c["id"]: c for c in snap["concepts"]}
+    uses = concept_uses(snap)
     ordered = sorted(concepts.values(), key=lambda c: (-len(uses[c["id"]]), c["name"]))
     content = [
         f"# 概念レビュー　{root.name}",
