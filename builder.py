@@ -9,6 +9,8 @@ from core.audit import audit
 from core.batch import batch
 from core.files import lines, read
 from core.model import domain, encode
+from core.quality import Questions, evaluate_run
+from core.quality_report import compare_runs, markdown
 from core.recheck import recheck
 from core.report import command, report
 from domains.hiyari.evaluate import evaluate
@@ -42,11 +44,15 @@ def main():
             "verify",
             "audit",
             "recheck",
+            "quality",
         ],
     )
     p.add_argument("--run", default="sample")
     p.add_argument("--from-run")
     p.add_argument("--comparison")
+    p.add_argument("--questions", type=Path, help="品質評価用の検索条件 JSON")
+    p.add_argument("--from-questions", type=Path, help="比較元だけ別条件で評価")
+    p.add_argument("--format", choices=["json", "markdown"], default="json")
     p.add_argument("--manifest", type=Path, default=MANIFEST)
     p.add_argument("--input", type=Path, default=LOCAL / "hiyari.jsonl")
     p.add_argument("--title-only", action="store_true")
@@ -59,6 +65,21 @@ def main():
     if a.limit is not None and a.limit < 1:
         p.error("--limit must be positive")
     root = folder(a.run)
+    if a.cmd == "quality":
+        if a.from_questions and not a.from_run:
+            p.error("--from-questions には --from-run が必要です")
+        try:
+            questions = Questions.model_validate_json(a.questions.read_text()) if a.questions else None
+            result = dict(after=evaluate_run(root, questions))
+            if a.from_run:
+                if a.from_questions:
+                    questions = Questions.model_validate_json(a.from_questions.read_text())
+                result["before"] = evaluate_run(folder(a.from_run), questions)
+                result["diff"] = compare_runs(result["before"], result["after"])
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            p.error(f"quality: {e}")
+        print(markdown(result) if a.format == "markdown" else encode(result))
+        return
     if a.cmd == "status":
         order = read(root / "manifest.json")
         if not order:
