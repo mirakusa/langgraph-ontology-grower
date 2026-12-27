@@ -15,6 +15,8 @@ from core.model import Source, Strict, encode
 
 MANIFEST = Path("projects/hiyari_sample/manifest.json")
 LOCAL = Path("data/local")
+INPUT = LOCAL / "hiyari.jsonl"
+DETAIL = "situation"
 URL = "https://anzeninfo.mhlw.go.jp/hiyari/hiy_{}.html"
 
 
@@ -59,7 +61,7 @@ def parse(raw):
     return title.get_text("", strip=True), situation
 
 
-def rows(path):
+def rows(path, manifest_ids=None):
     result = {}
     for row in lines(path):
         r = Row.model_validate(row)
@@ -73,7 +75,9 @@ def rows(path):
             raise ValueError("input")
         datetime.fromisoformat(r.retrieved_at)
         result[r.id] = row
-    return result
+    if manifest_ids is None:
+        return result
+    return {sid: result[sid] for sid in manifest_ids if sid in result}
 
 
 def adapt(row, title_only=False):

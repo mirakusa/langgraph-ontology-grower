@@ -14,11 +14,21 @@ from core.quality import Questions, evaluate_run
 from core.quality_report import compare_runs, markdown
 from core.recheck import recheck
 from core.report import command, report
-from domains.hiyari.evaluate import evaluate
-from domains.hiyari.input import LOCAL, MANIFEST, adapt, fetch, manifest, rows
+from domains.bird import input as bird
+from domains.bird.evaluate import evaluate as verify_bird
+from domains.hiyari import input as hiyari
+from domains.hiyari.evaluate import evaluate as verify_hiyari
 from providers.llm import Stop, create
 from providers.llm.codex import doctor
 from providers.store import Memory, Neo
+
+DOMAINS = {"hiyari": (hiyari, verify_hiyari), "bird": (bird, verify_bird)}
+
+
+def check_domain(root, name):
+    settings = read(root / "settings.json")
+    if settings and settings["domain"]["name"] != name:
+        raise Stop("domain_mismatch: --domain と実行IDを確認してください")
 
 
 def folder(name):
@@ -48,14 +58,15 @@ def main():
             "quality",
         ],
     )
-    p.add_argument("--run", default="sample")
+    p.add_argument("--domain", choices=DOMAINS, default="hiyari")
+    p.add_argument("--run")
     p.add_argument("--from-run")
     p.add_argument("--comparison")
     p.add_argument("--questions", type=Path, help="品質評価用の検索条件 JSON")
     p.add_argument("--from-questions", type=Path, help="比較元だけ別条件で評価")
     p.add_argument("--format", choices=["json", "markdown"], default="json")
-    p.add_argument("--manifest", type=Path, default=MANIFEST)
-    p.add_argument("--input", type=Path, default=LOCAL / "hiyari.jsonl")
+    p.add_argument("--manifest", type=Path)
+    p.add_argument("--input", type=Path)
     p.add_argument("--title-only", action="store_true")
     p.add_argument("--limit", type=int)
     p.add_argument("--included-usage-confirmed", action="store_true")
@@ -66,7 +77,17 @@ def main():
     a = p.parse_args()
     if a.limit is not None and a.limit < 1:
         p.error("--limit must be positive")
+    adapter, evaluate = DOMAINS[a.domain]
+    if a.domain != "hiyari" and (a.title_only or a.comparison):
+        p.error("--title-only と --comparison は hiyari 専用です")
+    if a.run is None:
+        a.run = "sample" if a.domain == "hiyari" else a.domain + "-sample"
     root = folder(a.run)
+    if a.cmd not in ("doctor", "fetch", "validate"):
+        check_domain(root, a.domain)
+        for other in (a.from_run, a.comparison):
+            if other:
+                check_domain(folder(other), a.domain)
     if a.grouped:
         if a.cmd != "review" or a.decision or a.id is not None:
             p.error("--grouped は review の一覧専用です。--decision、--id は指定できません")
@@ -111,26 +132,29 @@ def main():
         print(encode(doctor(os.getenv("CODEX_BIN", "codex"))))
         print("追加クレジット設定は本人確認が必要です。推論なし。")
         return
-    config = domain("domains/hiyari/domain.yaml")
     if a.cmd in ("fetch", "validate", "run"):
-        ids = manifest(a.manifest)
+        catalog = adapter.manifest(a.manifest or adapter.MANIFEST)
         if a.cmd == "fetch":
-            print(fetch(ids))
+            print(adapter.fetch(catalog))
             return
-        data = rows(a.input)
+        data = adapter.rows(a.input or adapter.INPUT, catalog)
+        ids = list(catalog)
         if a.cmd == "validate":
             print(
                 "manifest",
                 len(ids),
                 "available",
                 sum(k in data for k in ids),
-                "situation",
-                sum(bool(data.get(k, {}).get("situation")) for k in ids),
+                adapter.DETAIL,
+                sum(bool(data.get(k, {}).get(adapter.DETAIL)) for k in ids),
             )
             return
         if a.title_only:
             ids = ids[:1]
-        docs = {k: adapt(data[k], a.title_only) if k in data else None for k in ids}
+        config = domain(Path(adapter.__file__).with_name("domain.yaml"))
+        if config["name"] != a.domain:
+            raise Stop("domain_config_mismatch")
+        docs = {k: adapter.adapt(data[k], a.title_only) if k in data else None for k in ids}
         if not any(docs.values()):
             raise Stop("no_input")
         if os.getenv("LLM_PROVIDER") == "replay":
@@ -155,7 +179,8 @@ def main():
         )
         print(encode(report(root, replay.snapshot())))
         return
-    db = Neo(a.run)
+    # 従来の領域はそのまま。他分野には run ID に使えない区切り文字で名前空間を付ける。
+    db = Neo(a.run if a.domain == "hiyari" else f"{a.domain}:{a.run}")
     try:
         if a.cmd == "init":
             db.init()
@@ -169,7 +194,7 @@ def main():
                 db,
                 a.limit,
                 "title" if a.title_only else "normal",
-                read(LOCAL / "fetch_errors.json", {}),
+                read(adapter.LOCAL / "fetch_errors.json", {}),
             )
             print(encode(report(root, db.snapshot())))
         elif a.cmd == "recheck":

@@ -53,6 +53,8 @@ def candidates_for(nodes, concepts):
             if score and not any(w in t or t in w for w in words for t in c["terms"]):
                 continue
             info = {k: c[k] for k in ("id", "name", "definition", "kind", "aliases")}
+            if "role" in c:
+                info["role"] = c["role"]
             info["parents"] = sorted(c["parents"])[:4]
             info["children"] = sorted(x["id"] for x in concepts if c["id"] in x["parents"])[:4]
             info["match"] = "partial" if score else "normalized"
@@ -132,7 +134,7 @@ CALL (c) {
   MATCH (c)<-[:IS_A]-(ch:OBConcept {space:$s})
   WITH ch ORDER BY ch.id LIMIT 4 RETURN collect(ch.id) AS children
 }
-RETURN item.id AS local, c{.id,.name,.kind,.aliases,.definition,
+RETURN item.id AS local, c{.id,.name,.kind,.aliases,.definition,.role,
   parents:parents,children:children,
   match:CASE score WHEN 0 THEN 'normalized' ELSE 'partial' END} AS candidate
 ORDER BY local,score,c.id"""
@@ -236,6 +238,9 @@ class Neo:
         ]
         choices = {n["id"]: [] for n in nodes}
         for row in self.query(READ_CANDIDATES, items=items):
+            # 既存分野の応答キーには role=null も加えない。
+            if row["candidate"].get("role") is None:
+                row["candidate"].pop("role", None)
             choices[row["local"]].append(row["candidate"])
         return choices
 

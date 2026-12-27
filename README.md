@@ -37,6 +37,7 @@ uv run --no-project --python 3.12 --with-requirements requirements.lock \
 | 目的 | 読む資料 |
 | --- | --- |
 | 実際の事例を処理したい | [実行ガイド](docs/README.md) — 環境構築、1件目の実行、再開、保留の確認 |
+| 鳥類の種別解説を処理したい | [鳥類ガイド](docs/bird.md) — 分野の切り替え、12種の目録、先頭4種の試行 |
 | どんな結果が得られたか知りたい | [31件の検証結果](RESULTS.md) — 概念の再利用、分類の保留、検索例 |
 | 仕組みを学びたい | [LangGraph の解説](LANGGRAPH.md) — 処理の流れ、状態の変化、再試行、チェックポイント |
 

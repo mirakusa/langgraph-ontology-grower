@@ -17,6 +17,31 @@ def supported(evidence, fields):
     )
 
 
+def valid_relation(domain, kind, left, right):
+    roles = domain.get("relation_roles")
+    return domain["relations"].get(kind) == [left["kind"], right["kind"]] and (
+        roles is None or roles.get(kind) == [left["role"], right["role"]]
+    )
+
+
+def compatible(domain, item, concept, parent=False):
+    if not domain.get("separate_roles"):
+        return True
+    role = item["role"]
+    if not parent and role in domain.get("required_fields", {}):
+        if norm(item["label"]) != norm(concept["name"]):
+            return False
+    allowed = domain.get("parent_roles", {}).get(role, [role]) if parent else [role]
+    return concept.get("role") in allowed
+
+
+def concept_key(domain, item, name):
+    # 分野が明示した場合だけ、同名でも役割の異なる概念を分ける。
+    if domain.get("separate_roles"):
+        return domain["name"], item["kind"], item["role"], norm(name)
+    return item["kind"], norm(name)
+
+
 def validate_extraction(raw, fields, domain):
     problems = []
     counts = Counter(i["id"] for i in raw["nodes"] + raw["evidence"])
@@ -46,6 +71,18 @@ def validate_extraction(raw, fields, domain):
             problems.append(issue("表記または引用参照不正", n))
         else:
             nodes[n["id"]] = n
+    # 指定欄そのものを表す主題は、別欄での言及や部分一致で代用しない。
+    for role, field in domain.get("required_fields", {}).items():
+        subjects = [n for n in nodes.values() if n["role"] == role]
+        if len(subjects) != 1 or not (
+            subjects[0]["label"] == subjects[0]["surface"] == fields.get(field)
+            and any(
+                evidence[e]["field"] == field and evidence[e]["quote"] == fields[field]
+                for e in subjects[0]["evidence"]
+            )
+        ):
+            problems.append(issue("主題と入力欄が不一致", {"role": role, "field": field}))
+            return dict(nodes=[], relationships=[], evidence=list(evidence.values())), problems
     rels = []
     seen = set()
     for r in raw["relationships"]:
@@ -59,7 +96,7 @@ def validate_extraction(raw, fields, domain):
             or a == b
             or not ok(r)
             or key in seen
-            or domain["relations"][r["type"]] != [nodes[a]["kind"], nodes[b]["kind"]]
+            or not valid_relation(domain, r["type"], nodes[a], nodes[b])
         ):
             problems.append(issue("端点・型・引用・重複を確認", r))
         else:
@@ -157,8 +194,10 @@ def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION
         action, target, reason = d["action"], d["candidate_id"], d["reason"]
         deps = [fact_ops[k]]
         if creates_concept(action, target):
-            cid = "C" + uid(n["kind"], norm(n["label"]))
+            cid = "C" + uid(*concept_key(domain, n, n["label"]))
             data = dict(id=cid, kind=n["kind"], name=n["label"], definition=definition)
+            if domain.get("separate_roles"):
+                data["role"] = n["role"]
             # 同じ事例の同種個体は、新規概念一つを共有する。
             existing = concept_ops.get(cid)
             if existing:
@@ -213,6 +252,11 @@ def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION
         if approval_version >= 4 and target is not None and found[target].get("kind") != n["kind"]:
             issues.append(issue("候補の型が不一致", d))
             continue
+        if action in ("reuse", "alias", "subclass") and not compatible(
+            domain, n, found[target], parent=action == "subclass"
+        ):
+            issues.append(issue("候補の役割が不一致", d))
+            continue
         definition = d.get("definition")
         if version < 3:
             # 旧応答の新規概念に限り、当時の操作IDと後続の候補を再現する。
@@ -242,7 +286,7 @@ def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION
             # 保存応答の再生では、当時の操作順・先頭の根拠を維持する。
             classify(n, d, definition, hold)
         else:
-            groups[n["kind"], norm(n["label"])].append((n, d, definition, hold))
+            groups[concept_key(domain, n, n["label"])].append((n, d, definition, hold))
     for r in graph["relationships"]:
         a, b = r["source"], r["target"]
         add(
@@ -276,7 +320,9 @@ def cyclic(parents, a, b):
 def validate_changes(ops, snapshot, source, fields, domain, version=PIPELINE_VERSION):
     """確定グラフのコピーに順番に差分を重ねる。失敗した操作は入れない。"""
     concepts = {c["id"]: c for c in snapshot["concepts"]}
-    names = {(c["kind"], norm(v)): c["id"] for c in concepts.values() for v in [c["name"], *c["aliases"]]}
+    names = {
+        concept_key(domain, c, v): c["id"] for c in concepts.values() for v in [c["name"], *c["aliases"]]
+    }
     facts = {f["id"]: f for f in snapshot["facts"] if f["source"] == source}
     parents = {k: list(v["parents"]) for k, v in concepts.items()}
     links = {r["a"] for r in snapshot["edges"] if r["op"] == "LINK"}
@@ -294,15 +340,16 @@ def validate_changes(ops, snapshot, source, fields, domain, version=PIPELINE_VER
             if (
                 not name
                 or b["kind"] not in domain["roles"]
-                or key != "C" + uid(b["kind"], name)
+                or (domain.get("separate_roles") and b.get("role") not in domain["roles"][b["kind"]])
+                or key != "C" + uid(*concept_key(domain, b, name))
                 or key in concepts
-                or (b["kind"], name) in names
+                or concept_key(domain, b, name) in names
             ):
                 reason = "概念重複または型・ID不正。再利用を検討"
             elif version >= 3 and not valid_definition(b.get("definition"), b["name"], o["reason"]):
                 reason = "名称・判断理由とは異なる一般定義が必要"
             else:
-                names[b["kind"], name] = key
+                names[concept_key(domain, b, name)] = key
                 concepts[key] = b
         elif op == "FACT":
             if (
@@ -315,15 +362,20 @@ def validate_changes(ops, snapshot, source, fields, domain, version=PIPELINE_VER
             else:
                 facts[key] = b
         elif op == "ALIAS":
-            if key not in concepts or not name or names.get((concepts[key]["kind"], name), key) != key:
+            if (
+                key not in concepts
+                or not name
+                or names.get(concept_key(domain, concepts[key], name), key) != key
+            ):
                 reason = "別名競合または参照切れ"
             else:
-                names[concepts[key]["kind"], name] = key
+                names[concept_key(domain, concepts[key], name)] = key
         elif op == "IS_A":
             if (
                 a not in concepts
                 or t not in concepts
                 or concepts[a]["kind"] != concepts[t]["kind"]
+                or not compatible(domain, concepts[a], concepts[t], parent=True)
                 or cyclic(parents, a, t)
                 or t in parents.get(a, [])
             ):
@@ -331,7 +383,13 @@ def validate_changes(ops, snapshot, source, fields, domain, version=PIPELINE_VER
             else:
                 parents.setdefault(a, []).append(t)
         elif op == "LINK":
-            if a not in facts or t not in concepts or facts[a]["kind"] != concepts[t]["kind"] or a in links:
+            if (
+                a not in facts
+                or t not in concepts
+                or facts[a]["kind"] != concepts[t]["kind"]
+                or not compatible(domain, facts[a], concepts[t])
+                or a in links
+            ):
                 reason = "分類の型・参照・重複不正"
             else:
                 links.add(a)
@@ -342,7 +400,7 @@ def validate_changes(ops, snapshot, source, fields, domain, version=PIPELINE_VER
                 or t not in facts
                 or a == t
                 or pair in pairs
-                or domain["relations"].get(b["type"]) != [facts[a]["kind"], facts[t]["kind"]]
+                or not valid_relation(domain, b["type"], facts[a], facts[t])
             ):
                 reason = "関係の端点・型・重複不正"
             else:

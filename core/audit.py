@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 
 from core.files import lines, read, write
 from core.model import uid
-from core.rules import cyclic, supported
+from core.rules import compatible, cyclic, supported, valid_relation
 
 
 def audit(root, reader, playback=None):
@@ -81,7 +81,10 @@ def audit(root, reader, playback=None):
         if e["op"] == "LINK":
             linked[a] += 1
             check(
-                a in facts and b in concepts and facts[a]["kind"] == concepts[b]["kind"],
+                a in facts
+                and b in concepts
+                and facts[a]["kind"] == concepts[b]["kind"]
+                and compatible(config["domain"], facts[a], concepts[b]),
                 "classification",
                 e["op_id"],
             )
@@ -91,13 +94,16 @@ def audit(root, reader, playback=None):
                 a in facts
                 and b in facts
                 and facts[a]["source"] == facts[b]["source"] == e["source"]
-                and config["domain"]["relations"].get(e["type"]) == [facts[a]["kind"], facts[b]["kind"]],
+                and valid_relation(config["domain"], e["type"], facts[a], facts[b]),
                 "relation",
                 e["op_id"],
             )
         elif e["op"] == "IS_A":
             check(
-                a in concepts and b in concepts and not cyclic(parents, a, b),
+                a in concepts
+                and b in concepts
+                and not cyclic(parents, a, b)
+                and compatible(config["domain"], concepts[a], concepts[b], parent=True),
                 "cycle_or_endpoint",
                 e["op_id"],
             )

@@ -75,7 +75,8 @@ def concept_uses(snap):
 
 
 def tbox(root, snap, stats):
-    legacy = read(root / "settings.json")["pipeline_version"] < 3
+    settings = read(root / "settings.json")
+    legacy = settings["pipeline_version"] < 3
     concepts = {c["id"]: c for c in snap["concepts"]}
     uses = concept_uses(snap)
     ordered = sorted(concepts.values(), key=lambda c: (-len(uses[c["id"]]), c["name"]))
@@ -90,6 +91,8 @@ def tbox(root, snap, stats):
         "|概念ID|名称|種別|別名|親|由来・承認|初出|利用数|利用事例|定義|判断理由|",
         "|---|---|---|---|---|---|---|---:|---|---|---|",
     ]
+    if note := settings.get("domain", {}).get("scope_note"):
+        content[2:2] = [md(note), ""]
     for c in ordered:
         key = c["id"]
         content.append(
@@ -211,6 +214,8 @@ def trace(root, snap, sid):
         case["source"]["metadata"].get("url", ""),
         "",
     ]
+    if note := case.get("domain", {}).get("scope_note"):
+        body.extend([md(note), ""])
     steps = [
         ("入力", case["source"]),
         ("中間表現", case["extraction"]),

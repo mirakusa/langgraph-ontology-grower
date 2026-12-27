@@ -1,0 +1,30 @@
+name: bird
+version: 1
+scope_note: 1事例は1種の一般解説です。actual は一般的な性質や行動の肯定で、特定個体の観察記録ではありません。
+roles:
+  Entity: [species, taxon, habitat, food]
+  Event: [behavior]
+  State: [trait]
+relations:
+  INHABITS: [Entity, Entity]
+  EATS: [Entity, Entity]
+  LOCATION: [Event, Entity]
+relation_roles:
+  INHABITS: [species, habitat]
+  EATS: [species, food]
+  ACTOR: [behavior, species]
+  LOCATION: [behavior, habitat]
+  STATE_OF: [trait, species]
+  OBJECT: [behavior, food]
+required_fields: {species: species}
+separate_roles: true
+parent_roles: {species: [taxon]}
+axes: {種名: species, 生息環境: habitat, 食物: food, 行動: behavior, 特徴: trait}
+guidance: |
+  1資料は1種の一般解説。個体の観察や事故ではない。species欄全体を表記・名称とするEntity（role=species）を必ず1件だけ作り、同欄を引用する。解説の主語の省略はこの種を指す場合のみ補う。
+  descriptionに明記された環境はhabitat、餌はfoodとし、種からINHABITS、EATSでそれぞれ結ぶ。採餌場所や営巣材を餌にしない。Eventはbehaviorから種にACTOR、場所にLOCATION、食物にOBJECT。Stateはtraitから種にSTATE_OF。relation_rolesは始点と終点のroleをこの順で指定する。
+  一般に行う行動・性質の肯定はactual（個別の発生ではない）。可能性はpossible、明示的否定はnegated。否定や可能性だけでは肯定のEATSやINHABITSを作らない。記載なしはノードも関係も作らない。季節や条件を引用に含める。
+  taxonは解説に明記された分類群だけ。外部知識から分類を補わない。種と食物・場所・別種を同一視しない。subclassは子から親へ、種の親は明示された分類群のみ。それ以外の親・再利用は同じroleに限る。
+example: |
+  合成例：species「ミズドリモドキ」、description「浅瀬にすみ、小魚を食べる。冬は潜らない。」
+  種→INHABITS→浅瀬、種→EATS→小魚。潜る行動はnegatedでACTORを種に結ぶ。小魚を種の親にしない。

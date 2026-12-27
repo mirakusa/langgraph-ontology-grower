@@ -110,10 +110,14 @@ BASE = {
 
 def domain(path):
     extra = yaml.safe_load(Path(path).read_text())
+    relations = BASE["relations"] | extra.get("relations", {})
+    # 役割の組を列挙した分野では、検証で許可する関係だけをモデルにも提示する。
+    if "relation_roles" in extra:
+        relations = {key: relations[key] for key in extra["relation_roles"]}
     return {
         **extra,
         "roles": {k: v + extra.get("roles", {}).get(k, []) for k, v in BASE["roles"].items()},
-        "relations": BASE["relations"] | extra.get("relations", {}),
+        "relations": relations,
     }
 
 
