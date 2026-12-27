@@ -5,7 +5,7 @@ from test_workflow import DEFINITIONS, DOMAIN, TEXT, Fake, execute, fixture, rel
 
 from core.batch import batch
 from core.files import lines, read, write
-from core.model import contract, contract_ids, uid
+from core.model import PIPELINE_VERSION, contract, contract_ids, uid
 from core.report import report
 from core.review import decide, pending
 from core.rules import validate_changes
@@ -121,7 +121,7 @@ def test_recheck_preserves_definition_contract(tmp_path):
     docs = {k: source(k) for k in ("a", "b")}
     batch(src, docs, DOMAIN, Fake(), Memory())
     recheck(src, dest, Memory())
-    assert read(dest / "settings.json")["pipeline_version"] == 3
+    assert read(dest / "settings.json")["pipeline_version"] == PIPELINE_VERSION
     assert read(dest / "snapshot.json") == read(src / "snapshot.json")
     write(src / "settings.json", {**read(src / "settings.json"), "pipeline_version": 2})
     with pytest.raises(Stop, match="replay_contract_mismatch"):

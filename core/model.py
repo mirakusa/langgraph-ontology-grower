@@ -9,7 +9,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, create_model
 
-PIPELINE_VERSION = 3
+PIPELINE_VERSION = 4
 
 
 def encode(value):
@@ -148,7 +148,7 @@ new・subclassのdefinitionには、概念の意味と適用範囲を他の事�
 def contract(version):
     if version in (1, 2):
         return {"Extract": Extraction, "Align": LegacyAlignment}, LEGACY_PROMPTS
-    if version == PIPELINE_VERSION:
+    if version in (3, PIPELINE_VERSION):
         return MODELS, PROMPTS
     raise ValueError(f"未対応の処理版: {version}")
 
@@ -162,6 +162,6 @@ def contract_ids(version):
 
 def matches_contract(settings):
     version = settings.get("pipeline_version")
-    return version in (1, 2, PIPELINE_VERSION) and all(
+    return version in (1, 2, 3, PIPELINE_VERSION) and all(
         settings.get(k) == v for k, v in contract_ids(version).items()
     )

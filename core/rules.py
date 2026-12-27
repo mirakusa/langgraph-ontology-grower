@@ -1,6 +1,6 @@
 """原文照合と差分の組み立て。無効な部分は識別可能な単位で隔離する。"""
 
-from collections import Counter
+from collections import Counter, defaultdict
 
 from .model import PIPELINE_VERSION, norm, uid
 
@@ -84,7 +84,42 @@ def valid_definition(value, label, reason):
     return isinstance(value, str) and content(value) not in ("", content(label), content(reason))
 
 
-def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION):
+def creates_concept(action, target):
+    return action in ("new", "subclass") or (action == "hold" and target is None)
+
+
+def classification_order(groups, fact_ops, issues):
+    """同じ型・正規化名の中で、独立に承認できる根拠を先に使う。"""
+    # 抽出検証済みの FACT と REL だけで判定。最終承認では DB 検証のエラーも考慮する。
+    blocked = missing_targets(fact_ops, {})
+    eligible = {
+        o["body"]["local_id"]
+        for o in fact_ops
+        if o["op"] == "FACT" and not o["hold"] and o["id"] not in blocked
+    }
+
+    def priority(item):
+        n, _, _, hold = item
+        return bool(hold), n["id"] not in eligible
+
+    for group in groups:
+        # 判断理由や発生状態は個体ごとに異なってよい。分類先・親・定義の矛盾は照合に戻す。
+        signatures = {
+            (d["action"], d["candidate_id"], definition)
+            for _, d, definition, _ in group
+            if d["action"] != "hold"
+        }
+        if len(signatures) > 1:
+            for _, d, _, hold in group:
+                issues.append(issue(hold, d, "hold") if hold else issue("同種の分類先・定義が不一致", d))
+            continue
+        yield from sorted(group, key=priority)
+
+
+def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION, *, approval_version=None):
+    # 固定応答での規則比較に限り、応答の形式を保ったまま承認規則を切り替える。
+    if approval_version is None:
+        approval_version = version
     quotes = {q["id"]: q for q in graph["evidence"]}
     ids = {n["id"]: "F" + uid(source, n["id"]) for n in graph["nodes"]}
     ops = {}
@@ -114,6 +149,34 @@ def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION
         if d["local_id"] not in ids:
             issues.append(issue("照合対象が存在しない", d))
     fact_ops = {}
+    concept_ops = {}
+    groups = defaultdict(list)
+
+    def classify(n, d, definition, hold):
+        k = n["id"]
+        action, target, reason = d["action"], d["candidate_id"], d["reason"]
+        deps = [fact_ops[k]]
+        if creates_concept(action, target):
+            cid = "C" + uid(n["kind"], norm(n["label"]))
+            data = dict(id=cid, kind=n["kind"], name=n["label"], definition=definition)
+            # 同じ事例の同種個体は、新規概念一つを共有する。
+            existing = concept_ops.get(cid)
+            if existing:
+                if version >= 3 and existing["body"]["definition"] != definition:
+                    issues.append(issue("同一概念の定義が不一致", d))
+                    return
+                deps.append(existing["id"])
+            else:
+                key = add("CONCEPT", data, n, deps, reason, hold, "inference")
+                concept_ops[cid] = ops[key]
+                deps.append(key)
+            if action == "subclass":
+                deps.append(add("IS_A", dict(a=cid, b=target), n, deps, reason, hold, "inference"))
+            target = cid
+        elif action == "alias":
+            deps.append(add("ALIAS", dict(id=target, name=n["label"]), n, deps, reason, hold, "inference"))
+        add("LINK", dict(a=ids[k], b=target, decision=action), n, deps, reason, hold, "inference")
+
     # 事例内の事実を分類とは独立に保持する。
     for n in graph["nodes"]:
         k = n["id"]
@@ -147,12 +210,14 @@ def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION
         ):
             issues.append(issue("候補ID不正", d))
             continue
-        creates = action in ("new", "subclass") or (action == "hold" and target is None)
+        if approval_version >= 4 and target is not None and found[target].get("kind") != n["kind"]:
+            issues.append(issue("候補の型が不一致", d))
+            continue
         definition = d.get("definition")
         if version < 3:
-            # 旧応答の再生時だけ、当時の操作IDと後続の候補を再現する。
-            definition = reason
-        elif creates:
+            # 旧応答の新規概念に限り、当時の操作IDと後続の候補を再現する。
+            definition = reason if creates_concept(action, target) else None
+        elif creates_concept(action, target):
             if action == "hold" and definition is None:
                 issues.append(issue(reason, d, "hold"))
                 continue
@@ -166,7 +231,6 @@ def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION
         if action in MAJOR:
             issues.append(issue(reason, dict(d, affected_ids=list(found)), action))
             continue
-        deps = [fact_ops[k]]
         hold = (
             "要確認: " + reason
             if action == "hold" or norm(n["label"]) in map(norm, domain.get("ambiguous", []))
@@ -174,26 +238,11 @@ def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION
         )
         if action == "alias" and norm(n["label"]) != norm(found[target]["name"]):
             hold = "別名の意味を確認: " + reason
-        if creates:
-            cid = "C" + uid(n["kind"], norm(n["label"]))
-            data = dict(id=cid, kind=n["kind"], name=n["label"], definition=definition)
-            # 同じ事例の同種個体は、新規概念一つを共有する。
-            existing = next(
-                (o for o in ops.values() if o["op"] == "CONCEPT" and o["body"]["id"] == cid), None
-            )
-            if existing:
-                if version >= 3 and existing["body"]["definition"] != definition:
-                    issues.append(issue("同一概念の定義が不一致", d))
-                    continue
-                deps.append(existing["id"])
-            else:
-                deps.append(add("CONCEPT", data, n, deps, reason, hold, "inference"))
-            if action == "subclass":
-                deps.append(add("IS_A", dict(a=cid, b=target), n, deps, reason, hold, "inference"))
-            target = cid
-        elif action == "alias":
-            deps.append(add("ALIAS", dict(id=target, name=n["label"]), n, deps, reason, hold, "inference"))
-        add("LINK", dict(a=ids[k], b=target, decision=action), n, deps, reason, hold, "inference")
+        if approval_version < 4:
+            # 保存応答の再生では、当時の操作順・先頭の根拠を維持する。
+            classify(n, d, definition, hold)
+        else:
+            groups[n["kind"], norm(n["label"])].append((n, d, definition, hold))
     for r in graph["relationships"]:
         a, b = r["source"], r["target"]
         add(
@@ -203,6 +252,11 @@ def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION
             [fact_ops[a], fact_ops[b]],
             hold="関係不確実" if r["uncertain"] else "",
         )
+
+    if groups:
+        # CONCEPT と IS_A は同じ根拠で一度だけ作り、各 LINK は自身の FACT にも依存させる。
+        for item in classification_order(groups.values(), list(ops.values()), issues):
+            classify(*item)
     return list(ops.values()), issues
 
 
