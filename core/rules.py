@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from .model import norm, uid
+from .model import PIPELINE_VERSION, norm, uid
 
 MAJOR = {"new_parent", "reparent", "redefine", "merge", "split", "delete", "new_relation"}
 
@@ -76,7 +76,15 @@ def validate_extraction(raw, fields, domain):
     }, problems
 
 
-def propose(source, graph, choices, candidates, domain):
+def valid_definition(value, label, reason):
+    # 適用範囲の妥当性は意味判断。ここでは空欄・記号だけ・単純な転記を拒否する。
+    def content(text):
+        return "".join(c for c in norm(text) if c.isalnum())
+
+    return isinstance(value, str) and content(value) not in ("", content(label), content(reason))
+
+
+def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION):
     quotes = {q["id"]: q for q in graph["evidence"]}
     ids = {n["id"]: "F" + uid(source, n["id"]) for n in graph["nodes"]}
     ops = {}
@@ -139,6 +147,22 @@ def propose(source, graph, choices, candidates, domain):
         ):
             issues.append(issue("候補ID不正", d))
             continue
+        creates = action in ("new", "subclass") or (action == "hold" and target is None)
+        definition = d.get("definition")
+        if version < 3:
+            # 旧応答の再生時だけ、当時の操作IDと後続の候補を再現する。
+            definition = reason
+        elif creates:
+            if action == "hold" and definition is None:
+                issues.append(issue(reason, d, "hold"))
+                continue
+            if not valid_definition(definition, n["label"], reason):
+                issues.append(issue("名称・判断理由とは異なる一般定義が必要", d))
+                continue
+            definition = definition.strip()
+        elif definition is not None:
+            issues.append(issue("新規概念を作らない判断のdefinitionはnull", d))
+            continue
         if action in MAJOR:
             issues.append(issue(reason, dict(d, affected_ids=list(found)), action))
             continue
@@ -150,14 +174,17 @@ def propose(source, graph, choices, candidates, domain):
         )
         if action == "alias" and norm(n["label"]) != norm(found[target]["name"]):
             hold = "別名の意味を確認: " + reason
-        if action in ("new", "subclass") or not target:
+        if creates:
             cid = "C" + uid(n["kind"], norm(n["label"]))
-            data = dict(id=cid, kind=n["kind"], name=n["label"], definition=reason)
+            data = dict(id=cid, kind=n["kind"], name=n["label"], definition=definition)
             # 同じ事例の同種個体は、新規概念一つを共有する。
             existing = next(
                 (o for o in ops.values() if o["op"] == "CONCEPT" and o["body"]["id"] == cid), None
             )
             if existing:
+                if version >= 3 and existing["body"]["definition"] != definition:
+                    issues.append(issue("同一概念の定義が不一致", d))
+                    continue
                 deps.append(existing["id"])
             else:
                 deps.append(add("CONCEPT", data, n, deps, reason, hold, "inference"))
@@ -192,7 +219,7 @@ def cyclic(parents, a, b):
     return False
 
 
-def validate_changes(ops, snapshot, source, fields, domain):
+def validate_changes(ops, snapshot, source, fields, domain, version=PIPELINE_VERSION):
     """確定グラフのコピーに順番に差分を重ねる。失敗した操作は入れない。"""
     concepts = {c["id"]: c for c in snapshot["concepts"]}
     names = {(c["kind"], norm(v)): c["id"] for c in concepts.values() for v in [c["name"], *c["aliases"]]}
@@ -218,6 +245,8 @@ def validate_changes(ops, snapshot, source, fields, domain):
                 or (b["kind"], name) in names
             ):
                 reason = "概念重複または型・ID不正。再利用を検討"
+            elif version >= 3 and not valid_definition(b.get("definition"), b["name"], o["reason"]):
+                reason = "名称・判断理由とは異なる一般定義が必要"
             else:
                 names[b["kind"], name] = key
                 concepts[key] = b
@@ -289,7 +318,7 @@ def missing_targets(ops, errors):
     }
 
 
-def partition(ops, errors, issues, version=2):
+def partition(ops, errors, issues, version=PIPELINE_VERSION):
     ready = []
     held = list(issues)
     allowed = set()

@@ -12,7 +12,18 @@ from providers.llm.codex import OPTIONS, Codex
 
 SCHEMA = MODELS["Align"].model_json_schema()
 URL = "https://test.openai.azure.com/openai/v1/"
-DATA = {"decisions": []}
+DATA = {
+    "decisions": [
+        dict(
+            local_id="a",
+            action="new",
+            candidate_id=None,
+            definition="水中を移動する動作。",
+            reason="候補なし",
+        ),
+        dict(local_id="b", action="reuse", candidate_id="C1", definition=None, reason="同じ意味"),
+    ]
+}
 
 
 def binary(tmp_path, mode="ok", login="Logged in using ChatGPT"):
@@ -34,13 +45,15 @@ else:
     schema=pathlib.Path(args[args.index('--output-schema')+1])
     out=pathlib.Path(args[args.index('--output-last-message')+1])
     assert schema.parent==out.parent==pathlib.Path.cwd() and schema.is_absolute()
-    assert json.loads(schema.read_text())['required']==['decisions']
+    contract=json.loads(schema.read_text())
+    assert contract['required']==['decisions']
+    assert 'definition' in contract['$defs']['Decision']['required']
     print('progress is not output')
     if mode=='timeout': time.sleep(10)
     if mode in ('quota','network','exit'):
         print('SECRET',mode,file=sys.stderr)
         sys.exit(7)
-    out.write_text(dict(ok='{{"decisions":[]}}',empty='',bad='x',schema='{{}}')[mode])
+    out.write_text(dict(ok={json.dumps(DATA)!r},empty='',bad='x',schema='{{}}')[mode])
 """)
     path.chmod(0o700)
     return str(path)

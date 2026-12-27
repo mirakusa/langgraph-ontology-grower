@@ -48,6 +48,16 @@ for line in Path("runs/study/nodes.jsonl").open():
 PY
 ```
 
+## 概念の定義と事例の判断理由（処理版3）
+
+例えば「接触しそうになった」と「接触した」は、Extract で同じ `label`「接触」と異なる `status`（`near_miss` と `actual`）に分けます。Align は既存の1回の呼び出しで、`alignment.decisions` の各要素に `definition` と `reason` を返します。ノードや State の最上位キーは増えません。
+
+- 初出の `new` や下位概念の `subclass` では、Propose が「二つ以上の物体の表面が触れ合うこと」のような定義を CONCEPT の `body.definition` に入れます。今回の判断理由は操作の `reason` に残します。発生の有無は FACT に残ります。
+- 次の Retrieve は定義を候補に含め、初出時の判断理由は渡しません。`reuse` や `alias` は `definition: null` とし、再定義しません。候補のない `hold` は定義があれば新規案として保留し、なければ判断だけを保留します。
+- キー欠落は応答全体のスキーマ不正です。新規定義が null・空白・記号だけ・名称や理由の転記なら、Propose が該当項目を `align_errors` に入れます。どちらも ValidateChanges から Align に戻り、初回を含め3回まで試します。直らない分類は保留し、独立して確定できる事実は残します。定義の意味や範囲が適切かは機械的な検査だけでは判定できません。
+
+再開時は SQLite を開く前に処理版・プロンプト・スキーマなどを照合します。版3は応答キャッシュのキーにも処理版を含めます。以下の記録は[旧形式の実行例](docs/README.md#再生と監査)です。
+
 ## 1件目の事例0263を入力からDBまでたどる
 
 出典は厚生労働省の [0263](https://anzeninfo.mhlw.go.jp/hiyari/hiy_0263.html) です。手元の処理記録は `runs/study/trace-0263.md` で確認できます。以下は実行 ID `sample` での検証例です。再実行時には抽出結果や変更 ID が変わる場合があります。

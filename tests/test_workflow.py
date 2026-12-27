@@ -3,14 +3,21 @@ from copy import deepcopy
 import pytest
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from core.files import lines, write
+from core.batch import batch
+from core.files import lines, read
 from core.model import domain
+from core.report import report
 from core.workflow import run_case, workflow
 from providers.llm import ProviderResult, Stop, create
-from providers.store import Memory
+from providers.store import Memory, statements
 
 DOMAIN = domain("domains/hiyari/domain.yaml")
 TEXT = "台車が作業者に接触しそうになった。"
+DEFINITIONS = {
+    "台車": "荷物を載せて移動するための車輪付きの台。",
+    "作業者": "作業に従事する人。",
+    "接触": "二つ以上の物体の表面が触れ合うこと。",
+}
 
 
 def source(sid="fixture-01", text=TEXT):
@@ -62,12 +69,15 @@ class Fake:
         if task == "Extract":
             return ProviderResult(deepcopy(self.data))
         choices = []
+        labels = {n["id"]: n["label"] for n in payload["extraction"]["nodes"]}
         for k, cs in payload["candidates"].items():
+            label = labels[k]
             choices.append(
                 dict(
                     local_id=k,
                     action="hold" if self.hold and k == "E1" else "reuse" if cs else "new",
                     candidate_id=cs[0]["id"] if cs else None,
+                    definition=None if cs else DEFINITIONS.get(label, f"{label}の合成定義"),
                     reason="合成テスト",
                 )
             )
@@ -90,6 +100,83 @@ def test_two(tmp_path):
     assert b["candidates"]["E1"][0]["name"] == "台車"
     assert len(p.calls) == 4
     assert not db.commit(a["change_id"], a["approved"], 0)
+
+
+@pytest.mark.parametrize("order", [("near_miss", "actual"), ("actual", "near_miss")])
+def test_event_definition_across_resume(tmp_path, order):
+    texts = {"near_miss": TEXT, "actual": "台車が作業者に接触した。"}
+    docs = {status: source(status, texts[status]) for status in order}
+    definition = DEFINITIONS["接触"]
+
+    class Events(Fake):
+        def generate(self, task, instructions, payload, schema):
+            text = payload["fields"]["text"]
+            status = next(k for k, v in texts.items() if v == text)
+            if task == "Extract":
+                self.data["evidence"][0]["quote"] = text
+                self.data["nodes"][2]["status"] = status
+            elif status == order[1]:
+                (candidate,) = payload["candidates"]["V"]
+                assert candidate["definition"] == definition and "reason" not in candidate
+            result = super().generate(task, instructions, payload, schema)
+            if task == "Align":
+                result.data["decisions"][2]["reason"] = f"今回の判断: {status}"
+            return result
+
+    db = Memory()
+    p = Events()
+    batch(tmp_path, docs, DOMAIN, p, db, limit=1)
+    batch(tmp_path, docs, DOMAIN, p, db)
+    assert p.calls == ["Extract", "Align"] * 2
+    (event,) = [c for c in db.data["concepts"] if c["kind"] == "Event"]
+    assert event["definition"] == definition and event["reason"] == f"今回の判断: {order[0]}"
+    facts = [f for f in db.data["facts"] if f["kind"] == "Event"]
+    assert [f["status"] for f in facts] == list(order)
+    links = [e for e in db.data["edges"] if e["op"] == "LINK" and e["b"] == event["id"]]
+    assert [e["a"] for e in links] == [f["id"] for f in facts]
+    assert [e["decision"] for e in links] == ["new", "reuse"]
+    assert [e["reason"] for e in links] == [f"今回の判断: {s}" for s in order]
+    first, second = lines(tmp_path / "changes.jsonl")
+    op = next(o for o in first["approved"] if o["id"] == event["op_id"])
+    assert op["body"]["definition"] == definition and op["reason"] == event["reason"]
+    assert not any(o["op"] == "CONCEPT" for o in second["approved"])
+    ((_, params),) = statements("fixture", [op])
+    assert params["props"]["definition"] == definition and params["props"]["reason"] == event["reason"]
+    report(tmp_path, db.snapshot())
+    assert f"| {definition} | {event['reason']} |" in (tmp_path / "TBox.md").read_text()
+
+
+@pytest.mark.parametrize("value", [None, "　", "…", "接 触。", "合成テスト。"])
+def test_invalid_definition_only_holds_classification(tmp_path, value):
+    class Invalid(Fake):
+        def generate(self, *args):
+            result = super().generate(*args)
+            if args[0] == "Align":
+                result.data["decisions"][2]["definition"] = value
+                if len(self.calls) > 2:
+                    assert "一般定義" in args[2]["corrections"][0]["reason"]
+            return result
+
+    db = Memory()
+    state = execute(tmp_path, db, Invalid())
+    assert state["attempts"] == {"Extract": 1, "Align": 3}
+    assert state["result"] == "partial" and state["held"][0]["category"] == "invalid"
+    assert len(db.data["facts"]) == 3 and len(db.data["concepts"]) == 2
+    assert not any(c["kind"] == "Event" for c in db.data["concepts"])
+
+
+def test_missing_field_retries_schema(tmp_path):
+    class Missing(Fake):
+        def generate(self, *args):
+            result = super().generate(*args)
+            if len(self.calls) == 2:
+                del result.data["decisions"][0]["definition"]
+            return result
+
+    state = execute(tmp_path, Memory(), Missing())
+    assert state["result"] == "complete" and state["attempts"]["Align"] == 2
+    assert lines(tmp_path / "calls.jsonl")[1]["status"] == "invalid_response"
+    assert read(tmp_path / "cases/fixture-01.json")["alignment"] == state["alignment"]
 
 
 def test_repair_hold(tmp_path):
@@ -149,8 +236,8 @@ def test_after_commit(tmp_path):
 
 def test_replay(tmp_path, monkeypatch):
     p = Fake()
-    write(tmp_path / "settings.json", dict(llm=p.config))
-    execute(tmp_path, Memory(), p)
+    doc = source()
+    batch(tmp_path, {doc["source_id"]: doc}, DOMAIN, p, Memory())
     monkeypatch.setenv("LLM_PROVIDER", "replay")
     replay = create(replay=tmp_path)
     assert execute(tmp_path / "play", Memory(), replay)["result"] == "complete"

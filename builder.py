@@ -142,7 +142,6 @@ def main():
             replay,
             a.limit,
             "replay",
-            version=origin["pipeline_version"],
         )
         print(encode(report(root, replay.snapshot())))
         return
@@ -161,7 +160,6 @@ def main():
                 a.limit,
                 "title" if a.title_only else "normal",
                 read(LOCAL / "fetch_errors.json", {}),
-                version=read(root / "settings.json", {}).get("pipeline_version", 2),
             )
             print(encode(report(root, db.snapshot())))
         elif a.cmd == "recheck":

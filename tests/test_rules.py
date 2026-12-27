@@ -1,14 +1,17 @@
+import shutil
+
 import pytest
-from test_workflow import DOMAIN, TEXT, Fake, execute, fixture, rel, source
+from test_workflow import DEFINITIONS, DOMAIN, TEXT, Fake, execute, fixture, rel, source
 
 from core.batch import batch
 from core.files import lines, read, write
+from core.model import contract, contract_ids, uid
 from core.report import report
 from core.review import decide, pending
 from core.rules import validate_changes
 from core.search import search
 from domains.hiyari.input import adapt, manifest, parse
-from providers.llm import Stop
+from providers.llm import Replay, Stop
 from providers.store import Memory
 
 
@@ -83,6 +86,51 @@ def test_invalid_candidate_retry(tmp_path):
     assert result["result"] == "complete" and result["attempts"] == {"Extract": 1, "Align": 2}
 
 
+def test_subclass_requires_own_definition_and_reuse_cannot_replace(tmp_path):
+    class Child(Fake):
+        def generate(self, *args):
+            result = super().generate(*args)
+            if args[0] == "Align":
+                child, reused, _ = result.data["decisions"]
+                child.update(action="subclass", reason="原動機を備えた下位種")
+                if len(self.calls) == 2:
+                    reused["definition"] = "今回の記述だけを使った再定義"
+                else:
+                    assert {e["item"]["local_id"] for e in args[2]["corrections"]} == {"E1", "E2"}
+                    child["definition"] = "動力で走行する台車。"
+            return result
+
+    db = Memory()
+    execute(tmp_path, db, Fake())
+    data = fixture()
+    data["nodes"][0].update(label="電動台車", surface="電動台車")
+    text = "電動" + TEXT
+    data["evidence"][0]["quote"] = text
+    state = execute(tmp_path, db, Child(data), source("second", text))
+    assert state["result"] == "complete" and state["attempts"]["Align"] == 2
+    concepts = {c["name"]: c for c in db.data["concepts"]}
+    assert concepts["電動台車"]["parents"] == [concepts["台車"]["id"]]
+    assert concepts["電動台車"]["definition"] == "動力で走行する台車。"
+    assert all(concepts[k]["definition"] == v for k, v in DEFINITIONS.items())
+
+
+def test_recheck_preserves_definition_contract(tmp_path):
+    from core.recheck import recheck
+
+    src, dest = tmp_path / "original", tmp_path / "checked"
+    docs = {k: source(k) for k in ("a", "b")}
+    batch(src, docs, DOMAIN, Fake(), Memory())
+    recheck(src, dest, Memory())
+    assert read(dest / "settings.json")["pipeline_version"] == 3
+    assert read(dest / "snapshot.json") == read(src / "snapshot.json")
+    write(src / "settings.json", {**read(src / "settings.json"), "pipeline_version": 2})
+    with pytest.raises(Stop, match="replay_contract_mismatch"):
+        Replay(src)
+    with pytest.raises(Stop, match="recheck_contract_mismatch"):
+        recheck(src, tmp_path / "mixed", Memory())
+    assert not (tmp_path / "mixed").exists()
+
+
 def test_review(tmp_path):
     db = Memory()
     batch(tmp_path, {"s": source("s")}, DOMAIN, Fake(hold=True), db)
@@ -114,6 +162,7 @@ def test_reorg(tmp_path):
             res = super().generate(*args)
             if args[0] == "Align":
                 res.data["decisions"][0]["action"] = "merge"
+                res.data["decisions"][0]["definition"] = None
             return res
 
     db = Memory()
@@ -170,8 +219,6 @@ def test_cache(tmp_path):
     execute(tmp_path, Memory(), p)
     db = Memory()
     root = tmp_path / "fresh"
-    import shutil
-
     shutil.copytree(tmp_path / "responses", root / "responses")
     execute(root, db, p)
     assert len(p.calls) == 2 and all(r["mode"] == "cache" for r in lines(root / "calls.jsonl"))
@@ -189,6 +236,50 @@ def test_audit(tmp_path):
     assert audit(tmp_path, db)["errors"][0]["kind"] == "payload"
 
 
+def legacy_responses(root, docs, extraction):
+    # 版1の合成応答を当時のキーで用意。2件目は確定した作業者と接触だけが候補。
+    models, prompts = contract(1)
+    ids = contract_ids(1)
+    assert ids == dict(prompt_version="9d999cbd1ff9ca92e2ab9dc7", schemas="185a8501e8c0e2c6ee53f1d8")
+    write(root / "settings.json", dict(llm=Fake.config, pipeline_version=1, **ids))
+    candidates = {n["id"]: [] for n in extraction["nodes"]}
+    for sid, doc in docs.items():
+        payload = dict(fields=doc["fields"], policy=DOMAIN, corrections=[])
+        for task in ("Extract", "Align"):
+            if task == "Extract":
+                data = extraction
+            else:
+                payload.update(extraction=extraction, candidates=candidates)
+                data = dict(
+                    decisions=[
+                        dict(
+                            local_id=k,
+                            action="reuse" if cs else "new",
+                            candidate_id=cs[0]["id"] if cs else None,
+                            reason="旧形式の理由",
+                        )
+                        for k, cs in candidates.items()
+                    ]
+                )
+            key = uid(Fake.config, sid, task, payload, prompts[task], models[task].model_json_schema(), 1)
+            write(root / "responses" / f"{key}.json", dict(key=key, data=data))
+        for n in extraction["nodes"]:
+            if not n["uncertain"]:
+                candidates[n["id"]] = [
+                    dict(
+                        id="C" + uid(n["kind"], n["label"]),
+                        name=n["label"],
+                        kind=n["kind"],
+                        definition="旧形式の理由",
+                        aliases=[],
+                        parents=[],
+                        children=[],
+                        match="normalized",
+                    )
+                ]
+    return Replay(root)
+
+
 def test_held_actor_and_recheck(tmp_path):
     from core.audit import audit
     from core.recheck import recheck
@@ -200,8 +291,15 @@ def test_held_actor_and_recheck(tmp_path):
     dest = tmp_path / "checked"
     docs = {"a": source("a"), "b": source("b")}
     old = Memory()
-    p = Fake(fixture_data)
-    batch(src, docs, DOMAIN, p, old, version=1)
+    p = legacy_responses(tmp_path / "saved", docs, fixture_data)
+    batch(src, docs, DOMAIN, p, old)
+    assert all(c["mode"] == "replay" for c in lines(src / "calls.jsonl"))
+    report(src, old.snapshot())
+    assert "| — | 旧形式の理由 |" in (src / "TBox.md").read_text()
+    live = Fake(fixture_data)
+    with pytest.raises(Stop, match="version_or_provider_changed"):
+        batch(src, docs, DOMAIN, live, old)
+    assert not live.calls
     assert len(audit(src, old)["warnings"]) == 2
     new = Memory()
     recheck(src, dest, new)
@@ -209,7 +307,10 @@ def test_held_actor_and_recheck(tmp_path):
     assert new.revision() == 2
     assert not audit(dest, new)["warnings"] and not audit(dest, new)["errors"]
     assert all(f["kind"] == "Entity" for f in new.snapshot()["facts"])
-    assert len(p.calls) == 4
     fresh = Memory()
-    batch(tmp_path / "new", docs, DOMAIN, Fake(fixture_data), fresh)
-    assert fresh.snapshot() == new.snapshot()
+    shutil.copytree(tmp_path / "saved/responses", tmp_path / "new/responses")
+    batch(tmp_path / "new", docs, DOMAIN, live, fresh)
+    assert len(live.calls) == 4
+    assert fresh.snapshot()["facts"] == new.snapshot()["facts"]
+    assert [c["id"] for c in fresh.data["concepts"]] == [c["id"] for c in new.data["concepts"]]
+    assert [e["op_id"] for e in fresh.data["edges"]] == [e["op_id"] for e in new.data["edges"]]

@@ -75,16 +75,20 @@ def concept_uses(snap):
 
 
 def tbox(root, snap, stats):
+    legacy = read(root / "settings.json")["pipeline_version"] < 3
     concepts = {c["id"]: c for c in snap["concepts"]}
     uses = concept_uses(snap)
     ordered = sorted(concepts.values(), key=lambda c: (-len(uses[c["id"]]), c["name"]))
     content = [
         f"# 概念レビュー　{root.name}",
         "",
-        f"確定概念 {len(concepts)} 件、保留操作 {stats['pending']} 件。利用数は個体数ではなく異なる事例の数。親は全件掲載。理由は照合時の判断であり、原文の引用ではありません。",
+        f"確定概念 {len(concepts)} 件、保留操作 {stats['pending']} 件。利用数は個体数ではなく異なる事例の数。親は全件掲載。判断理由は初出時の照合に関するもので、原文の引用ではありません。",
+        "旧形式では独立した定義がないため、定義欄を「—」とします。"
+        if legacy
+        else "定義は他の事例にも適用する概念の意味・範囲です。",
         "",
-        "|概念ID|名称|種別|別名|親|由来・承認|初出|利用数|利用事例|判断理由|",
-        "|---|---|---|---|---|---|---|---:|---|---|",
+        "|概念ID|名称|種別|別名|親|由来・承認|初出|利用数|利用事例|定義|判断理由|",
+        "|---|---|---|---|---|---|---|---:|---|---|---|",
     ]
     for c in ordered:
         key = c["id"]
@@ -100,7 +104,8 @@ def tbox(root, snap, stats):
                     c["source"],
                     len(uses[key]),
                     "、".join(sorted(uses[key])),
-                    c["definition"],
+                    "—" if legacy else c["definition"],
+                    c["reason"],
                 ]
             )
         )

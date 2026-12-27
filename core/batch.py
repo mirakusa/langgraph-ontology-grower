@@ -3,12 +3,13 @@ import importlib.metadata
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from core.files import append, lines, read, write
-from core.model import MODELS, PROMPTS, uid
+from core.model import contract, contract_ids, uid
 from core.workflow import run_case, workflow
-from providers.llm import Stop
+from providers.llm import Stop, pipeline_version
 
 
 def verify_first(root, ids, db):
+    models, _ = contract(read(root / "settings.json")["pipeline_version"])
     cases = [read(root / "cases" / (sid + ".json")) for sid in ids]
     report = {}
     snap = db.snapshot()
@@ -18,9 +19,9 @@ def verify_first(root, ids, db):
             report[sid] = "input_missing"
             continue
         if c["raw"] is not None:
-            MODELS["Extract"].model_validate(c["raw"])
+            models["Extract"].model_validate(c["raw"])
         if c.get("alignment"):
-            MODELS["Align"].model_validate(c["alignment"])
+            models["Align"].model_validate(c["alignment"])
         if c["approved"] and (
             not db.has(c["change_id"])
             or any(o["id"] not in known for o in c["approved"] if o["op"] != "ALIAS")
@@ -38,7 +39,8 @@ def verify_first(root, ids, db):
     write(root / "first-two.json", report)
 
 
-def batch(root, docs, domain, provider, db, limit=None, mode="normal", missing=None, version=2):
+def batch(root, docs, domain, provider, db, limit=None, mode="normal", missing=None):
+    version = pipeline_version(provider)
     ids = list(docs)
     root.mkdir(exist_ok=True, parents=True)
     config = dict(
@@ -48,8 +50,7 @@ def batch(root, docs, domain, provider, db, limit=None, mode="normal", missing=N
         domain=domain,
         order=ids,
         input_versions={k: uid(v) for k, v in docs.items()},
-        prompt_version=uid(PROMPTS),
-        schemas=uid({k: v.model_json_schema() for k, v in MODELS.items()}),
+        **contract_ids(version),
         langgraph=importlib.metadata.version("langgraph"),
         pipeline_version=version,
     )
@@ -63,7 +64,7 @@ def batch(root, docs, domain, provider, db, limit=None, mode="normal", missing=N
         write(root / "inputs.json", docs)
         write(root / "manifest.json", ids)
     with SqliteSaver.from_conn_string(str(root / "state.sqlite")) as saver:
-        graph = workflow(root, domain, provider, db, saver, version)
+        graph = workflow(root, domain, provider, db, saver)
         for pos, sid in enumerate(ids[:limit], 1):
             path = root / "cases" / (sid + ".json")
             try:

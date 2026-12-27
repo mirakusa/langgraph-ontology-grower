@@ -5,7 +5,7 @@
 
 from core.batch import verify_first
 from core.files import append, lines, read, write
-from core.model import uid
+from core.model import matches_contract, uid
 from core.rules import partition, validate_changes
 from providers.llm import Stop
 from providers.store import Neo, statements
@@ -15,6 +15,8 @@ def recheck(src, root, db):
     old = read(src / "settings.json")
     if src == root or not old or old["mode"] in ("recheck", "replay"):
         raise Stop("invalid_recheck_source")
+    if not matches_contract(old):
+        raise Stop("recheck_contract_mismatch")
     if lines(src / "reviews.jsonl"):
         raise Stop("source_has_human_decisions")
     docs = read(src / "inputs.json")
@@ -28,7 +30,7 @@ def recheck(src, root, db):
         "run": root.name,
         "original_run": src.name,
         "original_changes": uid(history),
-        "pipeline_version": 2,
+        "pipeline_version": max(2, old["pipeline_version"]),
     }
     if read(root / "settings.json"):
         if read(root / "settings.json") != settings:
@@ -62,9 +64,14 @@ def recheck(src, root, db):
         if not saved:
             rev = db.revision()
             errors = validate_changes(
-                c["approved"], db.snapshot(), sid, c["source"]["fields"], settings["domain"]
+                c["approved"],
+                db.snapshot(),
+                sid,
+                c["source"]["fields"],
+                settings["domain"],
+                settings["pipeline_version"],
             )
-            ready, held = partition(c["approved"], errors, c["held"])
+            ready, held = partition(c["approved"], errors, c["held"], settings["pipeline_version"])
             key = uid(root.name, c["version"], ready) if ready else None
             saved = dict(approved=ready, held=held, revision=rev, change_id=key, recheck_errors=errors)
             write(plan, saved)

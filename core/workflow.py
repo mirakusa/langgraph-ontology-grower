@@ -7,7 +7,7 @@ from langgraph.graph import END, START, StateGraph
 from core.files import append, write
 from core.model import uid
 from core.rules import issue, partition, propose, validate_changes, validate_extraction
-from providers.llm import ask
+from providers.llm import ask, pipeline_version
 from providers.store import Neo, statements
 
 
@@ -33,7 +33,9 @@ class WorkflowState(TypedDict, total=False):
     result: str
 
 
-def workflow(root, domain, provider, db, saver, version=2):
+def workflow(root, domain, provider, db, saver):
+    version = pipeline_version(provider)
+
     def load(s):
         return dict(
             version=uid(s["source"]),
@@ -98,6 +100,7 @@ def workflow(root, domain, provider, db, saver, version=2):
             (s["alignment"] or {}).get("decisions", []),
             s["candidates"],
             domain,
+            version,
         )
         if not s["alignment"]:
             issues.append(issue("JSON/schema 不正", {}))
@@ -107,7 +110,7 @@ def workflow(root, domain, provider, db, saver, version=2):
         if db.revision() != s["revision"]:
             return dict(errors={"revision": "候補が更新された"})
         errors = validate_changes(
-            s["operations"], db.snapshot(), s["source"]["source_id"], s["source"]["fields"], domain
+            s["operations"], db.snapshot(), s["source"]["source_id"], s["source"]["fields"], domain, version
         )
         return dict(errors=errors)
 

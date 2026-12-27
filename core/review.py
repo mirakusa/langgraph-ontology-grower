@@ -49,7 +49,9 @@ def decide(root, db, review_id, decision):
         change = uid(root.name, review_id, ops)
         if not db.has(change):
             rev = db.revision()
-            errors = validate_changes(ops, db.snapshot(), sid, item["fields"], settings["domain"])
+            errors = validate_changes(
+                ops, db.snapshot(), sid, item["fields"], settings["domain"], settings["pipeline_version"]
+            )
             if errors:
                 raise Stop("stale_review: " + " ".join(errors.values()))
             if isinstance(db, Neo):
