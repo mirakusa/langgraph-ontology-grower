@@ -36,7 +36,7 @@ def case_items(sid, case, queue):
             impacts=[],
         )
         if o["category"] == "new_parent":
-            options = case["candidates"].get(local, [])
+            options = case.get("candidates", {}).get(local, [])
             target = item.get("candidate_id")
             # affected_ids は取得した候補の集合。理由の自由文からも子候補を推測しない。
             row.update(
@@ -67,10 +67,12 @@ def case_items(sid, case, queue):
     return items
 
 
-def aggregate_pending(root):
+def aggregate_pending(root, *, cases=None):
     items = {}
     buckets = defaultdict(list)
-    for sid, case, queue in pending_cases(root):
+    if cases is None:
+        cases = pending_cases(root)
+    for sid, case, queue in cases:
         domain = case.get("domain", {}).get("name", "")
         rows = case_items(sid, case, queue)
         items.update(rows)

@@ -5,9 +5,10 @@ from providers.llm import Stop
 from providers.store import Neo, statements
 
 
-def pending_cases(root):
+def pending_cases(root, *, decisions=None):
     """個別レビューと集約で同じ未解決判定を使い、集約時は抽出結果も参照できるようにする。"""
-    decisions = {r["id"]: r["decision"] for r in lines(root / "reviews.jsonl")}
+    if decisions is None:
+        decisions = {r["id"]: r["decision"] for r in lines(root / "reviews.jsonl")}
     for sid in read(root / "manifest.json", []):
         case = read(root / "cases" / (sid + ".json"))
         if not case:
