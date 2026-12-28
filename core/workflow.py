@@ -1,5 +1,7 @@
 """事例ごとに一つの LangGraph スレッド。クライアントは closure だけに置く。"""
 
+import sys
+from time import monotonic
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -33,7 +35,7 @@ class WorkflowState(TypedDict, total=False):
     result: str
 
 
-def workflow(root, domain, provider, db, saver):
+def workflow(root, domain, provider, db, saver, *, show_progress=False):
     version = pipeline_version(provider)
 
     def load(s):
@@ -145,16 +147,36 @@ def workflow(root, domain, provider, db, saver):
 
     graph = StateGraph(WorkflowState)
 
+    progress_labels = {"Extract": "事実・関係の抽出", "Align": "概念の照合・提案"}
+
     def traced(name, fn):
         def run(state):
+            sid = state["source"]["source_id"]
+            label = progress_labels.get(name) if show_progress else None
+            if label:
+                started = monotonic()
+                print(f"[{sid}] {label}を開始", file=sys.stderr, flush=True)
             update = fn(state)
             append(
                 root / "nodes.jsonl",
-                source=state["source"]["source_id"],
+                source=sid,
                 node=name,
                 input=state,
                 output=update,
             )
+            if label:
+                print(
+                    f"[{sid}] {label}の応答取得（{monotonic() - started:.1f}秒）",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            if show_progress and name == "Record":
+                concepts = sum(op["op"] == "CONCEPT" for op in state["approved"])
+                print(
+                    f"[{sid}] 処理完了：新規概念{concepts}件、保留{len(state['held'])}件",
+                    file=sys.stderr,
+                    flush=True,
+                )
             return update
 
         return run

@@ -195,6 +195,7 @@ def main():
                 a.limit,
                 "title" if a.title_only else "normal",
                 read(adapter.LOCAL / "fetch_errors.json", {}),
+                show_progress=True,
             )
             print(encode(report(root, db.snapshot())))
         elif a.cmd == "recheck":

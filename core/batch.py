@@ -39,7 +39,9 @@ def verify_first(root, ids, db):
     write(root / "first-two.json", report)
 
 
-def batch(root, docs, domain, provider, db, limit=None, mode="normal", missing=None):
+def batch(
+    root, docs, domain, provider, db, limit=None, mode="normal", missing=None, *, show_progress=False
+):
     version = pipeline_version(provider)
     ids = list(docs)
     root.mkdir(exist_ok=True, parents=True)
@@ -64,7 +66,7 @@ def batch(root, docs, domain, provider, db, limit=None, mode="normal", missing=N
         write(root / "inputs.json", docs)
         write(root / "manifest.json", ids)
     with SqliteSaver.from_conn_string(str(root / "state.sqlite")) as saver:
-        graph = workflow(root, domain, provider, db, saver)
+        graph = workflow(root, domain, provider, db, saver, show_progress=show_progress)
         for pos, sid in enumerate(ids[:limit], 1):
             path = root / "cases" / (sid + ".json")
             try:
