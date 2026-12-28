@@ -3,6 +3,7 @@
 import json
 
 from core.files import read, write
+from core.model import OCCURRED
 from core.search import search
 
 
@@ -62,10 +63,10 @@ def evaluate(root, reader, comparison=None):
         def occurs(label, status):
             return any(label in n["label"] and n.get("status") == status for n in facts.values())
 
-        def belongs(label, typ, target, status):
+        def belongs(label, typ, target):
             return any(
                 label in n["label"]
-                and n.get("status") == status
+                and n.get("status") in OCCURRED
                 and any(target in x["label"] for x in targets(i, typ))
                 for i, n in facts.items()
             )
@@ -75,7 +76,7 @@ def evaluate(root, reader, comparison=None):
                 attempt=occurs("横断", "attempted"),
                 near_miss=occurs("衝突", "near_miss"),
                 negated=occurs("停止", "negated"),
-                through=belongs("通過", "THROUGH", "シャッター", "actual"),
+                through=belongs("通過", "THROUGH", "シャッター"),
                 no_warehouse=not any("倉庫" in n["label"] for n in case["extraction"]["nodes"]),
             )
             if comparison:
@@ -95,7 +96,7 @@ def evaluate(root, reader, comparison=None):
                 two=len(trucks) == 2,
                 collision=len(trucks) == 2
                 and any(
-                    n.get("status") == "actual"
+                    n.get("status") in OCCURRED
                     and "衝突" in n["label"]
                     and trucks <= {x["id"] for x in targets(i, "PARTICIPANT")}
                     for i, n in facts.items()
@@ -119,7 +120,7 @@ def evaluate(root, reader, comparison=None):
             checks[sid] = dict(
                 carts=len(carts),
                 cart_fall=len(carts) == 2
-                and any(f["status"] == "actual" and set(f["actors"]) == carts for f in falls),
+                and any(f["status"] in OCCURRED and set(f["actors"]) == carts for f in falls),
                 worker_near_miss=any(
                     f["status"] == "near_miss"
                     and f["actors"]
@@ -129,6 +130,6 @@ def evaluate(root, reader, comparison=None):
                 paths=falls,
             )
         else:
-            checks[sid] = dict(frozen=belongs("凍結", "STATE_OF", "路面", "actual"))
+            checks[sid] = dict(frozen=belongs("凍結", "STATE_OF", "路面"))
     write(root / "verification.json", checks)
     return checks

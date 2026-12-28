@@ -1,10 +1,12 @@
 """原文照合と差分の組み立て。無効な部分は識別可能な単位で隔離する。"""
 
 from collections import Counter, defaultdict
+from itertools import combinations
 
-from .model import PIPELINE_VERSION, norm, uid
+from .model import OCCURRED, PIPELINE_VERSION, norm, uid
 
 MAJOR = {"new_parent", "reparent", "redefine", "merge", "split", "delete", "new_relation"}
+AGENTS = {"ACTOR", "PARTICIPANT"}
 
 
 def issue(reason, item, category="invalid"):
@@ -42,7 +44,7 @@ def concept_key(domain, item, name):
     return item["kind"], norm(name)
 
 
-def validate_extraction(raw, fields, domain):
+def validate_extraction(raw, fields, domain, version=PIPELINE_VERSION):
     problems = []
     counts = Counter(i["id"] for i in raw["nodes"] + raw["evidence"])
     evidence = {}
@@ -69,6 +71,8 @@ def validate_extraction(raw, fields, domain):
             or not any(n["surface"] in evidence[e]["quote"] for e in n["evidence"])
         ):
             problems.append(issue("表記または引用参照不正", n))
+        elif n["status"] in ("ongoing", "completed") and n["kind"] != "Event":
+            problems.append(issue("進行中・終了済みは出来事に限定", n))
         else:
             nodes[n["id"]] = n
     # 指定欄そのものを表す主題は、別欄での言及や部分一致で代用しない。
@@ -102,6 +106,14 @@ def validate_extraction(raw, fields, domain):
         else:
             seen.add(key)
             rels.append(r)
+    if version >= 5:
+        # 検証で明示的な帰属がすべて落ちた場合は、元から主体のない文と区別する。
+        def attributed(edges):
+            return {r["source"] for r in edges if r["type"] in AGENTS and not r["uncertain"]}
+
+        for k in attributed(raw["relationships"]) - attributed(rels):
+            if k in nodes and nodes[k]["kind"] == "Event":
+                nodes[k] = {**nodes[k], "uncertain": True}
     for k, n in list(nodes.items()):
         if n["kind"] == "State" and not any(r["source"] == k and r["type"] == "STATE_OF" for r in rels):
             problems.append(issue("状態の対象が不明", n))
@@ -125,10 +137,10 @@ def creates_concept(action, target):
     return action in ("new", "subclass") or (action == "hold" and target is None)
 
 
-def classification_order(groups, fact_ops, issues):
+def classification_order(groups, fact_ops, issues, version):
     """同じ型・正規化名の中で、独立に承認できる根拠を先に使う。"""
     # 抽出検証済みの FACT と REL だけで判定。最終承認では DB 検証のエラーも考慮する。
-    blocked = missing_targets(fact_ops, {})
+    blocked = missing_targets(fact_ops, {}, version)
     eligible = {
         o["body"]["local_id"]
         for o in fact_ops
@@ -151,6 +163,59 @@ def classification_order(groups, fact_ops, issues):
                 issues.append(issue(hold, d, "hold") if hold else issue("同種の分類先・定義が不一致", d))
             continue
         yield from sorted(group, key=priority)
+
+
+def requires_actor(domain, role, version):
+    return version < 5 or role in domain.get("required_actor_roles", [])
+
+
+def event_holds(graph, domain, version):
+    """出来事の記述と、誰の動作かの判断を切り分ける。"""
+    holds = {}
+    agents = defaultdict(set)
+    objects = defaultdict(set)
+    ambiguous = set()
+    for r in graph["relationships"]:
+        if r["type"] in AGENTS:
+            if r["uncertain"]:
+                ambiguous.add(r["source"])
+            else:
+                agents[r["source"]].add(r["target"])
+        if not r["uncertain"] and r["type"] == "OBJECT":
+            objects[r["source"]].add(r["target"])
+
+    fields = {q["id"]: q["field"] for q in graph["evidence"]}
+    groups = defaultdict(list)
+    for n in graph["nodes"]:
+        if n["kind"] != "Event":
+            continue
+        k = n["id"]
+        groups[n["role"], norm(n["label"])].append(n)
+        if n["uncertain"] or n["status"] == "unknown":
+            holds[k] = "出来事の内容または発生状態が不確実"
+        elif requires_actor(domain, n["role"], version) and not agents[k]:
+            holds[k] = "この行動に必要な主体が未確定"
+
+    if version < 5:
+        return dict.fromkeys(holds, "主体・対象または事実が不明")
+
+    for group in groups.values():
+        for a, b in combinations(group, 2):
+            x, y = a["id"], b["id"]
+            # 主体や対象で区別できる別の動作は、同名でも突き合わせない。
+            if any(ids[x] and ids[y] and ids[x].isdisjoint(ids[y]) for ids in (agents, objects)):
+                continue
+            for k in (x, y):
+                if k in ambiguous and not agents[k]:
+                    holds.setdefault(k, "同名の出来事を区別する主体が不確実")
+            # 別欄で発生と未遂・否定が食い違う場合は両方を確認する。
+            states = {a["status"], b["status"]}
+            if not (states & OCCURRED and states & {"near_miss", "negated"}):
+                continue
+            if {fields[q] for q in a["evidence"]} == {fields[q] for q in b["evidence"]}:
+                continue
+            holds[x] = holds[y] = "引用欄の間で出来事の発生状態が矛盾する可能性"
+    return holds
 
 
 def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION, *, approval_version=None):
@@ -217,16 +282,12 @@ def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION
         add("LINK", dict(a=ids[k], b=target, decision=action), n, deps, reason, hold, "inference")
 
     # 事例内の事実を分類とは独立に保持する。
+    events = event_holds(graph, domain, approval_version)
     for n in graph["nodes"]:
         k = n["id"]
         fact = {**n, "local_id": k, "id": ids[k]}
         del fact["evidence"]
         uncertain = n["uncertain"] or n["status"] == "unknown"
-        if n["kind"] == "Event" and not any(
-            r["source"] == k and r["type"] in ("ACTOR", "PARTICIPANT") and not r["uncertain"]
-            for r in graph["relationships"]
-        ):
-            uncertain = True
         if n["kind"] == "State" and not any(
             r["source"] == k
             and r["type"] == "STATE_OF"
@@ -235,7 +296,10 @@ def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION
             for r in graph["relationships"]
         ):
             uncertain = True
-        fact_ops[k] = add("FACT", fact, n, hold="主体・対象または事実が不明" if uncertain else "")
+        reason = "主体・対象または事実が不明" if uncertain else ""
+        if n["kind"] == "Event":
+            reason = events.get(k, "")
+        fact_ops[k] = add("FACT", fact, n, hold=reason)
         d = by_id.get(k)
         if counts[k] != 1 or not d["reason"].strip():
             issues.append(issue("照合が欠落・重複または理由なし", {"local_id": k}))
@@ -289,17 +353,19 @@ def propose(source, graph, choices, candidates, domain, version=PIPELINE_VERSION
             groups[concept_key(domain, n, n["label"])].append((n, d, definition, hold))
     for r in graph["relationships"]:
         a, b = r["source"], r["target"]
+        attribution = approval_version >= 5 and r["type"] in AGENTS
+        reason = "主体の帰属が不確実" if attribution else "関係不確実"
         add(
             "REL",
             dict(a=ids[a], b=ids[b], type=r["type"]),
             r,
             [fact_ops[a], fact_ops[b]],
-            hold="関係不確実" if r["uncertain"] else "",
+            hold=reason if r["uncertain"] else "",
         )
 
     if groups:
         # CONCEPT と IS_A は同じ根拠で一度だけ作り、各 LINK は自身の FACT にも依存させる。
-        for item in classification_order(groups.values(), list(ops.values()), issues):
+        for item in classification_order(groups.values(), list(ops.values()), issues, approval_version):
             classify(*item)
     return list(ops.values()), issues
 
@@ -412,11 +478,15 @@ def validate_changes(ops, snapshot, source, fields, domain, version=PIPELINE_VER
     return errors
 
 
-def missing_targets(ops, errors):
-    """主体への辺とその実体が両方確定できるかを、操作の順序によらず判定する。"""
+def missing_targets(ops, errors, version=PIPELINE_VERSION):
+    """明示された主体への辺や状態の対象を、操作の順序によらず検査する。"""
     valid = [o for o in ops if not o["hold"] and o["id"] not in errors]
     entities = {o["body"]["id"] for o in valid if o["op"] == "FACT" and o["body"]["kind"] == "Entity"}
     supported_facts = set()
+    # 版5でも、確かな帰属を主張したのに参照先・関係が不正な場合は省略とみなさない。
+    attributed = {
+        o["body"]["a"] for o in ops if o["op"] == "REL" and o["body"]["type"] in AGENTS and not o["hold"]
+    }
     for op in valid:
         b = op["body"]
         if op["op"] == "REL" and b["type"] in ("ACTOR", "PARTICIPANT", "STATE_OF") and b["b"] in entities:
@@ -425,7 +495,10 @@ def missing_targets(ops, errors):
         o["id"]
         for o in valid
         if o["op"] == "FACT"
-        and o["body"]["kind"] in ("Event", "State")
+        and (
+            o["body"]["kind"] == "State"
+            or (o["body"]["kind"] == "Event" and (version < 5 or o["body"]["id"] in attributed))
+        )
         and o["body"]["id"] not in supported_facts
     }
 
@@ -435,7 +508,7 @@ def partition(ops, errors, issues, version=PIPELINE_VERSION):
     held = list(issues)
     allowed = set()
     # 版1の保存記録を再現するときだけ当初の承認規則を維持する。
-    blocked = missing_targets(ops, errors) if version >= 2 else set()
+    blocked = missing_targets(ops, errors, version) if version >= 2 else set()
     for o in ops:
         reason = errors.get(o["id"]) or o["hold"]
         if o["id"] in blocked:

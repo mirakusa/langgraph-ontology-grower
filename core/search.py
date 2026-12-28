@@ -4,10 +4,13 @@ from core.model import norm
 from providers.store import Reader
 
 
-def search(reader: Reader, axes: dict, terms: dict):
+def search(reader: Reader, axes: dict, terms: dict, *, statuses=None):
     """実在する INSTANCE_OF から上位方向にだけ進み、同一事例内で積をとる。"""
     if not terms or any(k not in axes or not norm(v) for k, v in terms.items()):
         raise ValueError("検索軸")
+    statuses = statuses or {}
+    if not statuses.keys() <= terms.keys() or not all(statuses.values()):
+        raise ValueError("状態条件の軸または値が不正")
     graph = reader.snapshot()
     facts = {f["id"]: f for f in graph["facts"]}
     concepts = {c["id"]: c for c in graph["concepts"]}
@@ -18,6 +21,9 @@ def search(reader: Reader, axes: dict, terms: dict):
         f = facts[r["a"]]
         for axis, word in terms.items():
             if f["role"] != axes[axis]:
+                continue
+            # 同じ事例にある別の作業の状態で検索条件を満たさないよう、事実ごとに絞る。
+            if axis in statuses and f.get("status") not in statuses[axis]:
                 continue
             stack = [[r["b"]]]
             while stack:

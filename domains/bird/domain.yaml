@@ -17,6 +17,7 @@ relation_roles:
   STATE_OF: [trait, species]
   OBJECT: [behavior, food]
 required_fields: {species: species}
+required_actor_roles: [behavior, action]
 separate_roles: true
 parent_roles: {species: [taxon]}
 axes: {種名: species, 生息環境: habitat, 食物: food, 行動: behavior, 特徴: trait}

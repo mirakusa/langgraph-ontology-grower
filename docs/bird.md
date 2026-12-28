@@ -46,7 +46,7 @@ python -m builder audit --domain bird --run bird-pilot-01 --from-run bird-playba
 
 ## 共通処理と分野設定
 
-[鳥類設定](../domains/bird/domain.yaml)の版は1、共通処理は版4です。[LangGraph](../core/workflow.py)のノード・State・分岐は共通です。1事例は特定の個体ではなく1種の解説で、行動や性質の actual は一般的な肯定、negated は明記された否定です。未記載の性質は補いません。
+[鳥類設定](../domains/bird/domain.yaml)の版は1、共通処理は版6です。[LangGraph](../core/workflow.py)のノード・State・分岐は共通です。1事例は特定の個体ではなく1種の解説で、行動や性質の actual は一般的な肯定、negated は明記された否定です。生息環境・食物は種から直接結べます。行動を残す場合は種との対応が必要です。未記載の性質は補いません。
 
 - Extract と Align に渡すのは入力欄と分野設定、各段階の候補・訂正などです。ValidateExtraction は完全一致引用に加え、設定された主題欄と関係両端の役割を検査します。種名が欠ければ再抽出し、直らなければ登録しません。
 - Retrieve は役割付き概念の役割も返します。鳥類では同じ名前でも生息環境と食物を別の概念とし、Propose と ValidateChanges で分類の向きを制限します。種から食物への EATS は事例内の関係で、種の IS_A の親には分類群しか許しません。食物を親にする提案は Align の再試行後も直らなければ分類を保留し、確かな事実は残せます。

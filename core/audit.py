@@ -5,7 +5,7 @@ from collections import Counter, defaultdict
 
 from core.files import lines, read, write
 from core.model import uid
-from core.rules import compatible, cyclic, supported, valid_relation
+from core.rules import AGENTS, compatible, cyclic, requires_actor, supported, valid_relation
 
 
 def audit(root, reader, playback=None):
@@ -113,7 +113,11 @@ def audit(root, reader, playback=None):
         check(linked[k] <= 1, "duplicate_link", k)
         if n["kind"] == "State" and "STATE_OF" not in relations[k]:
             warnings.append(dict(source=n["source"], name=n["label"], reason="状態対象未確定"))
-        if n["kind"] == "Event" and not relations[k] & {"ACTOR", "PARTICIPANT"}:
+        if (
+            n["kind"] == "Event"
+            and requires_actor(config["domain"], n["role"], config["pipeline_version"])
+            and not relations[k] & AGENTS
+        ):
             warnings.append(dict(source=n["source"], name=n["label"], reason="主体未確定"))
     if playback:
         other = lines(playback / "changes.jsonl")

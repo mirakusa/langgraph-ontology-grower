@@ -10,11 +10,14 @@ relations:
   BEFORE: [Event, Event]
   DRIVES: [Entity, Entity]
   CARRIES: [Entity, Entity]
-axes: {機器: equipment, 設備: facility, 作業: work}
+axes: {機器: equipment, 設備: facility, 作業: work, 場所: place}
 ambiguous: [リフト]
 guidance: |
-  機器はequipment、建具・通過設備はfacility、運搬等の業務はwork、事故や未遂はincident。
-  荷姿・型式は該当個体だけに対応付ける。運搬等の作業目的も独立したEventとし完了と区別する。
-  動きは車両や人ごとに捉え、通過箇所はTHROUGHで結ぶ。明記された不実施もnegatedで残す。
+  機器はequipment、運搬等の業務はwork、事故や未遂はincident。
+  場面を特定する場所（施設・区域など）はplace、建具・通過設備などはfacility。明記された場所と設備は別々のEntityにし、動作名や状態の中だけに埋め込まない。設備を識別する語は名称に残す。
+  動作から、明示された動作主にACTOR、働きかける対象にOBJECT、場所にLOCATION、通過箇所にTHROUGHを結ぶ。衝突などの当事者はPARTICIPANT。
+  車両や物自体が動く・止まる場合は、否定や試みも含めてその物が動作主。作業の道具として使う場合のUSESとは区別する。
+  荷姿・型式は該当個体だけに対応付ける。機器の使用と作業の目的・実施を混同しない。
+  使用機器や対象だけが明記されたとき、操作者を作らない。対応が不明な関係は補わない。
   一般名と特定の型式を区別。遮蔽等の状態に原因物を一律合成しない。略称が多義的なら同定保留。
 example: 台車が作業者に接触しそうになった場合は接触をnear_missとし、両者にPARTICIPANTを結ぶ。

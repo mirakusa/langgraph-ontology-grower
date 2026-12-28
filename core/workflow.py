@@ -65,7 +65,7 @@ def workflow(root, domain, provider, db, saver):
         if s["raw"] is None:
             clean, errors = dict(nodes=[], relationships=[], evidence=[]), [issue("JSON/schema 不正", {})]
         else:
-            clean, errors = validate_extraction(s["raw"], s["source"]["fields"], domain)
+            clean, errors = validate_extraction(s["raw"], s["source"]["fields"], domain, version)
         return dict(extraction=clean, extract_errors=errors, skip="" if clean["nodes"] else "抽出対象なし")
 
     def after_extract(s):

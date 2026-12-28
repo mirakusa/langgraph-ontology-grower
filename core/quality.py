@@ -28,25 +28,17 @@ def score(reader, cases, questions):
         return {}
     targets = set(questions.targets)
     available = targets.intersection(cases)
-    facts = {f["id"]: f for f in reader.data["facts"]}
     results = {}
     for name, q in questions.queries.items():
         unknown = set(q.unknown)
         positives = set(q.positives or [])
         if not (unknown | positives) <= targets or unknown & positives:
             raise ValueError(f"{name}: 正例・判断不能の対象外IDまたは重複")
-        if not q.statuses.keys() <= q.terms.keys() or not all(q.statuses.values()):
-            raise ValueError(f"{name}: 状態条件の軸または値が不正")
-        paths = search(reader, {role: role for role in q.terms}, q.terms)
-        # 条件ごとに、実際に検索語に一致した事実の状態だけを見る。
-        hits = {
-            sid
-            for sid in available.intersection(paths)
-            if all(
-                any(facts[p["fact"]].get("status") in allowed for p in paths[sid][role])
-                for role, allowed in q.statuses.items()
-            )
-        }
+        try:
+            paths = search(reader, {role: role for role in q.terms}, q.terms, statuses=q.statuses)
+        except ValueError as exc:
+            raise ValueError(f"{name}: {exc}") from exc
+        hits = available.intersection(paths)
         judged = available - unknown
         results[name] = dict(
             terms=q.terms,
